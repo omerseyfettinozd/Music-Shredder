@@ -1,0 +1,24 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+
+# Output
+MusicOutput/
+temp/
+
+# Environment
+python_env/
+.env
+venv/
+
+# Distribution
+dist/
+build/
+*.spec
+*.zip
+
+# IDEs
+.vscode/
+.idea/
+.vs/

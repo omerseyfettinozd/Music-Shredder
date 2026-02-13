@@ -1,0 +1,4 @@
+customtkinter
+yt-dlp
+pydub
+ffmpeg-python
