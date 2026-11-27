@@ -4,7 +4,7 @@ use crate::icon::generate_window_icon;
 use crate::pipeline::{JobUpdate, ShredRequest, ShredResult, run_pipeline};
 use crate::player::StemPlayer;
 use crate::theme::{self, *};
-use crate::tools::{find_binary, open_in_file_manager};
+use crate::tools::{find_binary, open_in_file_manager, reveal_in_file_manager};
 use eframe::egui::{
     self, Align, Color32, ColorImage, CornerRadius, Layout, Margin, RichText, ScrollArea, Sense,
     Stroke, StrokeKind, TextEdit, TextureHandle, TextureOptions, Vec2,
@@ -533,6 +533,7 @@ impl MusicShredderApp {
                     self.config.save();
                 }
                 if ghost_button(ui, "Open").clicked() {
+                    let _ = std::fs::create_dir_all(&folder);
                     open_in_file_manager(&folder);
                 }
             });
@@ -598,86 +599,102 @@ impl MusicShredderApp {
             .show(ui, |ui| {
                 for job in &self.jobs {
                     let selected = self.selected == Some(job.id);
-                    let resp = card_frame()
-                        .fill(if selected { BG_RAISED } else { BG_PANEL })
-                        .stroke(Stroke::new(
-                            1.0_f32,
-                            if selected { LINE_STRONG } else { LINE },
-                        ))
-                        .inner_margin(Margin::symmetric(SP_3 as i8, SP_2 as i8 + 2))
-                        .show(ui, |ui| {
-                            ui.set_width(ui.available_width());
-                            ui.horizontal(|ui| {
-                                let (col, label) = match &job.status {
-                                    JobStatus::Queued => (TEXT_FAINT, "Queued".to_string()),
-                                    JobStatus::Running => (ACCENT, job.stage.clone()),
-                                    JobStatus::Done => (OK, job.stage.clone()),
-                                    JobStatus::Failed(_) => (DANGER, "Failed".to_string()),
-                                    JobStatus::Cancelled => (TEXT_FAINT, "Cancelled".to_string()),
-                                };
-                                status_dot(ui, col);
-                                ui.vertical(|ui| {
-                                    ui.spacing_mut().item_spacing.y = 2.0;
-                                    ui.add(
-                                        egui::Label::new(
-                                            RichText::new(&job.title).size(FS_BODY).strong(),
-                                        )
-                                        .truncate(),
-                                    );
-                                    ui.label(caption(format!(
-                                        "{} · {} · .{}",
-                                        job.req.quality.title(),
-                                        job.req.stems.title(),
-                                        job.req.output_format.ext()
-                                    )));
-                                });
-                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                    match job.status {
-                                        JobStatus::Queued | JobStatus::Running => {
-                                            if ghost_button(ui, "Cancel").clicked() {
-                                                action = Some((job.id, "cancel"));
+                    // The row's own click sense is registered before its children,
+                    // so the Cancel / Folder / Retry buttons stay clickable on top.
+                    let resp = ui
+                        .scope_builder(egui::UiBuilder::new().sense(Sense::click()), |ui| {
+                            card_frame()
+                                .fill(if selected { BG_RAISED } else { BG_PANEL })
+                                .stroke(Stroke::new(
+                                    1.0_f32,
+                                    if selected { LINE_STRONG } else { LINE },
+                                ))
+                                .inner_margin(Margin::symmetric(SP_3 as i8, SP_2 as i8 + 2))
+                                .show(ui, |ui| {
+                                    ui.set_width(ui.available_width());
+                                    ui.horizontal(|ui| {
+                                        let (col, label) = match &job.status {
+                                            JobStatus::Queued => (TEXT_FAINT, "Queued".to_string()),
+                                            JobStatus::Running => (ACCENT, job.stage.clone()),
+                                            JobStatus::Done => (OK, job.stage.clone()),
+                                            JobStatus::Failed(_) => (DANGER, "Failed".to_string()),
+                                            JobStatus::Cancelled => {
+                                                (TEXT_FAINT, "Cancelled".to_string())
                                             }
-                                        }
-                                        JobStatus::Done => {
-                                            if ghost_button(ui, "Folder").clicked() {
-                                                action = Some((job.id, "open"));
-                                            }
-                                        }
-                                        _ => {
-                                            if ghost_button(ui, "Retry").clicked() {
-                                                action = Some((job.id, "retry"));
-                                            }
-                                        }
+                                        };
+                                        status_dot(ui, col);
+                                        ui.vertical(|ui| {
+                                            ui.spacing_mut().item_spacing.y = 2.0;
+                                            ui.add(
+                                                egui::Label::new(
+                                                    RichText::new(&job.title)
+                                                        .size(FS_BODY)
+                                                        .strong(),
+                                                )
+                                                .truncate(),
+                                            );
+                                            ui.label(caption(format!(
+                                                "{} · {} · .{}",
+                                                job.req.quality.title(),
+                                                job.req.stems.title(),
+                                                job.req.output_format.ext()
+                                            )));
+                                        });
+                                        ui.with_layout(
+                                            Layout::right_to_left(Align::Center),
+                                            |ui| {
+                                                match job.status {
+                                                    JobStatus::Queued | JobStatus::Running => {
+                                                        if ghost_button(ui, "Cancel").clicked() {
+                                                            action = Some((job.id, "cancel"));
+                                                        }
+                                                    }
+                                                    JobStatus::Done => {
+                                                        if ghost_button(ui, "Folder").clicked() {
+                                                            action = Some((job.id, "open"));
+                                                        }
+                                                    }
+                                                    _ => {
+                                                        if ghost_button(ui, "Retry").clicked() {
+                                                            action = Some((job.id, "retry"));
+                                                        }
+                                                    }
+                                                }
+                                                let right = if job.status == JobStatus::Running {
+                                                    format!("{:.0}%", job.progress * 100.0)
+                                                } else {
+                                                    String::new()
+                                                };
+                                                ui.label(
+                                                    RichText::new(right)
+                                                        .size(FS_CAPTION)
+                                                        .monospace()
+                                                        .color(TEXT_DIM),
+                                                );
+                                                ui.label(
+                                                    RichText::new(label)
+                                                        .size(FS_CAPTION)
+                                                        .color(col),
+                                                );
+                                            },
+                                        );
+                                    });
+                                    if job.status == JobStatus::Running {
+                                        thin_progress(ui, job.progress, ACCENT);
                                     }
-                                    let right = if job.status == JobStatus::Running {
-                                        format!("{:.0}%", job.progress * 100.0)
-                                    } else {
-                                        String::new()
-                                    };
-                                    ui.label(
-                                        RichText::new(right)
-                                            .size(FS_CAPTION)
-                                            .monospace()
-                                            .color(TEXT_DIM),
-                                    );
-                                    ui.label(RichText::new(label).size(FS_CAPTION).color(col));
-                                });
-                            });
-                            if job.status == JobStatus::Running {
-                                thin_progress(ui, job.progress, ACCENT);
-                            }
-                            if let JobStatus::Failed(e) = &job.status {
-                                ui.add(
-                                    egui::Label::new(
-                                        RichText::new(e).size(FS_CAPTION).color(DANGER),
-                                    )
-                                    .truncate(),
-                                )
-                                .on_hover_text(e);
-                            }
+                                    if let JobStatus::Failed(e) = &job.status {
+                                        ui.add(
+                                            egui::Label::new(
+                                                RichText::new(e).size(FS_CAPTION).color(DANGER),
+                                            )
+                                            .truncate(),
+                                        )
+                                        .on_hover_text(e);
+                                    }
+                                })
                         })
                         .response;
-                    if resp.interact(Sense::click()).clicked() {
+                    if resp.clicked() {
                         action = Some((job.id, "select"));
                     }
                     ui.add_space(SP_1);
@@ -863,10 +880,10 @@ impl MusicShredderApp {
                             .add(
                                 egui::Button::new(RichText::new("Show").size(FS_BODY)).frame(false),
                             )
-                            .on_hover_text(stem.path.display().to_string())
+                            .on_hover_text(format!("Show in folder: {}", stem.path.display()))
                             .clicked()
                         {
-                            open_in_file_manager(&stem.path);
+                            reveal_in_file_manager(&stem.path);
                         }
                     });
                 }
@@ -946,8 +963,10 @@ impl eframe::App for MusicShredderApp {
         if !dropped.is_empty() {
             self.add_paths(dropped);
         }
-        if ctx.input(|i| i.key_pressed(egui::Key::Space))
-            && !ctx.wants_keyboard_input()
+        // Space = play/pause. Consume the key before any widget sees it, so it
+        // never also "presses" the last clicked button (Cancel, Retry, ...).
+        if !ctx.wants_keyboard_input()
+            && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Space))
             && let Some((_, p)) = &mut self.player
         {
             p.toggle();
@@ -956,6 +975,17 @@ impl eframe::App for MusicShredderApp {
         let playing = self.player.as_ref().is_some_and(|(_, p)| p.is_playing());
         if self.running.is_some() || self.engine_state != EngineState::Known || playing {
             ctx.request_repaint_after(Duration::from_millis(if playing { 33 } else { 150 }));
+        } else if self.player.is_some() {
+            // Paused mixer: seeks and mute/solo land on the audio thread a few
+            // ms after the click, so keep the transport display fresh.
+            ctx.request_repaint_after(Duration::from_millis(250));
+        }
+        // A click changes state while this frame is already being drawn; paint
+        // once more so the result shows immediately even when the app is idle.
+        if ctx
+            .input(|i| i.pointer.any_released() || i.pointer.any_pressed() || !i.events.is_empty())
+        {
+            ctx.request_repaint();
         }
 
         egui::TopBottomPanel::top("top")

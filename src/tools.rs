@@ -112,6 +112,65 @@ pub fn open_in_file_manager(target: &Path) {
     let _ = std::process::Command::new("xdg-open").arg(target).spawn();
 }
 
+/// `file://` URI with everything except unreserved characters and `/`
+/// percent-encoded (spaces, commas, brackets, non-ASCII names).
+#[cfg_attr(any(windows, target_os = "macos"), allow(dead_code))]
+pub fn file_uri(path: &Path) -> String {
+    let mut out = String::from("file://");
+    for b in path.to_string_lossy().as_bytes() {
+        match *b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' | b'/' => {
+                out.push(*b as char)
+            }
+            other => out.push_str(&format!("%{other:02X}")),
+        }
+    }
+    out
+}
+
+/// Show a file selected in the file manager without opening (playing) it.
+pub fn reveal_in_file_manager(file: &Path) {
+    if !file.exists() {
+        return;
+    }
+    #[cfg(target_os = "windows")]
+    {
+        let _ = std::process::Command::new("explorer")
+            .arg(format!("/select,{}", file.display()))
+            .spawn();
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let _ = std::process::Command::new("open")
+            .arg("-R")
+            .arg(file)
+            .spawn();
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        // freedesktop FileManager1 selects the item (Dolphin, Nautilus, Nemo...).
+        let uri = file_uri(file);
+        let shown = std::process::Command::new("dbus-send")
+            .args([
+                "--session",
+                "--print-reply",
+                "--dest=org.freedesktop.FileManager1",
+                "--type=method_call",
+                "/org/freedesktop/FileManager1",
+                "org.freedesktop.FileManager1.ShowItems",
+                &format!("array:string:{uri}"),
+                "string:",
+            ])
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .is_ok_and(|s| s.success());
+        if !shown && let Some(parent) = file.parent() {
+            open_in_file_manager(parent);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -130,6 +189,14 @@ mod tests {
             find_binary_in("definitely_missing_tool_123", std::slice::from_ref(&dir)).is_none()
         );
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn file_uris_are_percent_encoded() {
+        assert_eq!(
+            file_uri(Path::new("/m/A, B (live)/şarkı.flac")),
+            "file:///m/A%2C%20B%20%28live%29/%C5%9Fark%C4%B1.flac"
+        );
     }
 
     #[test]

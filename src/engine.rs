@@ -174,13 +174,27 @@ fn has_nvidia_gpu() -> bool {
     find_binary("nvidia-smi").is_some()
 }
 
+/// A real Python interpreter for creating the venv. On Windows the `py`
+/// launcher comes first and the Microsoft Store aliases in `WindowsApps`
+/// (which only open the Store) are skipped.
+fn find_base_python() -> Option<PathBuf> {
+    let names: &[&str] = if cfg!(windows) {
+        &["py", "python", "python3"]
+    } else {
+        &["python3", "python"]
+    };
+    names
+        .iter()
+        .filter_map(|n| find_binary(n))
+        .find(|p| !p.to_string_lossy().contains("WindowsApps"))
+}
+
 /// Create the isolated venv and install audio-separator with GPU support.
 pub fn install(mut on_log: impl FnMut(&str)) -> Result<PathBuf, String> {
     let venv = venv_dir().ok_or("Could not resolve local data directory.")?;
-    let base_python = find_binary("python3")
-        .or_else(|| find_binary("python"))
-        .or_else(|| find_binary("py"))
-        .ok_or("Python 3.10+ was not found on PATH. Install Python first.")?;
+    let base_python = find_base_python().ok_or(
+        "Python 3.10+ was not found. Install it from python.org (tick \"Add to PATH\") and retry.",
+    )?;
 
     if let Some(parent) = venv.parent() {
         fs::create_dir_all(parent).map_err(|e| format!("Failed creating data directory: {e}"))?;

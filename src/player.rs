@@ -149,6 +149,9 @@ impl StemPlayer {
     pub fn toggle(&mut self) {
         if self.player.empty() {
             let _ = self.rebuild();
+        } else if self.player.is_paused() && self.position() >= self.duration - 0.05 {
+            // Paused at the very end: play again from the start.
+            self.seek(0.0);
         }
         if self.player.is_paused() {
             self.player.play();

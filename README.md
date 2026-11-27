@@ -1,120 +1,145 @@
 <div align="center">
 
-<img src="assets/logo.svg" alt="Music Shredder Logo" width="88" height="88" />
+<img src="assets/logo.svg" alt="Music Shredder" width="88" height="88" />
 
 # Music Shredder
 
-**Studio-grade AI stem separator (RoFormer + Demucs) with a native Rust app.**  
-*Windows ve Linux için Rust (`eframe`/`egui`) ile yazılmış, tek tıkla açılan yapay zeka destekli ses ayrıştırıcı ve format dönüştürücü.*
+**Split any song into studio-quality stems — vocals, instrumental, drums, bass and more.**
+*Herhangi bir şarkıyı stüdyo kalitesinde parçalara ayırın: vokal, enstrümantal, davul, bas ve fazlası.*
 
-[![Release](https://img.shields.io/github/v/release/omerseyfettinozd/Music-Shredder?style=for-the-badge&color=38E0D2&label=Release)](https://github.com/omerseyfettinozd/Music-Shredder/releases/latest)
+[![Release](https://img.shields.io/github/v/release/omerseyfettinozd/Music-Shredder?style=for-the-badge&color=FF7A45&label=Download)](https://github.com/omerseyfettinozd/Music-Shredder/releases/latest)
 [![CI](https://img.shields.io/github/actions/workflow/status/omerseyfettinozd/Music-Shredder/ci.yml?style=for-the-badge&label=CI)](https://github.com/omerseyfettinozd/Music-Shredder/actions/workflows/ci.yml)
-[![Platform](https://img.shields.io/badge/Platform-Windows%20%7C%20Linux-FAB248?style=for-the-badge)](#download--indir)
-[![Rust](https://img.shields.io/badge/Built%20with-Rust%20%2B%20egui-0EA5E9?style=for-the-badge)](#project-structure--proje-yapısı)
+[![Platform](https://img.shields.io/badge/Windows%20%7C%20Linux-x64-555?style=for-the-badge)](#-download--i̇ndir)
 [![License](https://img.shields.io/badge/License-MIT-9CA3AF?style=for-the-badge)](#license)
+
+<img src="docs/screenshot.png" alt="Music Shredder: queue and stem mixer" width="900" />
 
 </div>
 
 ---
 
-## Download (One-Click) / Tek Tıkla İndir
+## ⬇ Download / İndir
 
-Standalone native executable for **Windows** and **Linux** — no Python GUI runtime or `tkinter` needed. Download from **[GitHub Releases](https://github.com/omerseyfettinozd/Music-Shredder/releases/latest)**:
-
-| Platform | Binary / Dosya | Usage / Kullanım |
+| Platform | File / Dosya | |
 |---|---|---|
-| **Windows (x64)** | [`music-shredder-windows-x86_64.exe`](https://github.com/omerseyfettinozd/Music-Shredder/releases/latest/download/music-shredder-windows-x86_64.exe) | Double-click to open (no console window) · *Çift tıklayıp açın* |
-| **Linux (x64)** | [`music-shredder-linux-x86_64`](https://github.com/omerseyfettinozd/Music-Shredder/releases/latest/download/music-shredder-linux-x86_64) | `chmod +x music-shredder-linux-x86_64 && ./music-shredder-linux-x86_64` |
-| **Archives** | `.zip` / `.tar.gz` + `SHA256SUMS.txt` | Available on the [Releases page](https://github.com/omerseyfettinozd/Music-Shredder/releases/latest) |
+| **Windows 10/11 (x64)** | [**music-shredder-windows-x86_64.exe**](https://github.com/omerseyfettinozd/Music-Shredder/releases/latest/download/music-shredder-windows-x86_64.exe) | Double-click / Çift tıklayın |
+| **Linux (x64)** | [**music-shredder-linux-x86_64**](https://github.com/omerseyfettinozd/Music-Shredder/releases/latest/download/music-shredder-linux-x86_64) | `chmod +x` then run / sonra çalıştırın |
 
-### Runtime Tools Required / Sistemde Gereken Araçlar
-- **FFmpeg** (`ffmpeg` on `PATH`) — decoding & export
-- **Python 3.10+** — only for the one-click AI engine install (isolated venv, nothing touches your system Python)
-- **yt-dlp** (optional) — YouTube / SoundCloud links
-- **NVIDIA GPU** recommended (CUDA is used automatically; CPU works but is slow)
+`.zip` / `.tar.gz` archives and `SHA256SUMS.txt` are on the [Releases page](https://github.com/omerseyfettinozd/Music-Shredder/releases/latest).
 
-Click **Install AI engine** in the app (or run `music-shredder --install-engine`). Models (up to ~3.5 GB for all modes) download on first use into the app data folder and are reused.
+### First start — 3 steps / İlk açılış — 3 adım
+
+1. **Install the helpers once / Yardımcıları bir kez kurun**
+
+   | | Windows (PowerShell) | Arch / CachyOS | Ubuntu / Debian |
+   |---|---|---|---|
+   | FFmpeg *(required)* | `winget install Gyan.FFmpeg` | `sudo pacman -S ffmpeg` | `sudo apt install ffmpeg` |
+   | Python 3.10+ *(required)* | `winget install Python.Python.3.12` | `sudo pacman -S python` | `sudo apt install python3 python3-venv` |
+   | yt-dlp *(links only)* | `winget install yt-dlp.yt-dlp` | `sudo pacman -S yt-dlp` | `pipx install yt-dlp` |
+
+2. **Open Music Shredder and click `Install AI engine`** (top right). It builds a private Python environment and downloads the AI models on first use (up to ~3.5 GB). Nothing touches your system Python.
+   *Uygulamayı açıp sağ üstteki `Install AI engine` düğmesine basın. Kendi Python ortamını kurar, modelleri ilk kullanımda indirir.*
+
+3. **Drop songs or videos on the window, or paste a YouTube / SoundCloud link.** Stems are saved to `Music/MusicShredder/<song>/`.
+   *Şarkıları pencereye sürükleyin ya da link yapıştırın.*
+
+> **NVIDIA GPU recommended.** CUDA is used automatically. On an RTX 5070 Laptop GPU a 4-minute song takes about 2½ minutes in *High* and about 12 minutes in *Ultra*. CPU works, but is many times slower.
+>
+> **Windows SmartScreen** may warn because the app is not code-signed: *More info → Run anyway*.
 
 ---
 
-## What's new in v3 / v3'te neler var
+## ✨ Features / Özellikler
 
-| | v2 | v3 |
-|---|---|---|
-| Vocal model | Demucs htdemucs / htdemucs_ft | **Mel-Band / BS-RoFormer** (UVR community SOTA) |
-| Instruments | Demucs on full mix | Demucs on the RoFormer instrumental (cleaner drums/bass) |
-| Instrumental | `drums+bass+other` remixed via `amix` (−9.5 dB quieter, re-encoded) | `mix − vocals` — sums back to the original exactly |
-| Internal format | 16-bit WAV | 32-bit float end to end, shared anti-clip gain |
-| Export | MP3 VBR ~190k, 16-bit | 24-bit FLAC/WAV, 320 kbps MP3/AAC |
-| Stems | 2 / 4 | 2 / 4 / **6** (guitar, piano) |
-| Workflow | One song at a time | Drag & drop **batch queue**, links |
-| Review | Open folder | **Built-in mixer**: waveforms, solo/mute, per-stem volume, seek |
+- **State-of-the-art separation** — vocals come from **Mel-Band / BS-RoFormer** models (the UVR community's best), instruments from **Demucs v4**.
+- **Three quality modes**
 
-## Features / Özellikler
+  | Mode | Models | Speed* | When |
+  |---|---|---|---|
+  | **Fast** | BS-RoFormer + htdemucs | fastest | quick previews |
+  | **High** *(default)* | Mel-Band RoFormer + htdemucs_ft | ~0.6× song length | everyday use |
+  | **Ultra** | Mel-Band + BS-RoFormer ensemble + htdemucs_ft ×2 | ~3× song length | best result |
 
-- **Quality tiers**
-  - `fast` — BS-RoFormer (viperx 1297) + htdemucs
-  - `high` — Mel-Band RoFormer (Kim) + htdemucs_ft *(default)*
-  - `ultra` — Mel-Band + BS-RoFormer vocal ensemble + htdemucs_ft with 2 shifts
-- **Stem sets:** 2 (vocals, instrumental), 4 (+ drums, bass, other), 6 (+ guitar, piano)
-- **Lossless chain:** sources are decoded to 44.1 kHz 32-bit float (soxr resampler), separated in float, then encoded once.
-- **Native app:** Rust + egui, starts instantly; the Python engine runs as a separate process and can be cancelled at any moment.
+  <sub>*4 stems on an RTX 5070 Laptop GPU, including model loading.</sub>
+
+- **2 / 4 / 6 stems** — vocals + instrumental · + drums, bass, other · + guitar, piano.
+- **Lossless chain** — 32-bit float processing; export to **24-bit FLAC / WAV** or **320 kbps MP3 / AAC**, or Ogg Vorbis. Stems add back up to the original mix.
+- **Batch queue** — drop many files or links at once; cancel or retry any of them.
+- **Built-in stem mixer** — waveforms, solo / mute, per-stem volume, click-to-seek, Space to play.
+- **Native and light** — a single Rust executable; the AI engine runs as a separate process.
 - **CLI** for scripts and batch jobs.
 
+## 📊 Quality / Kalite
+
+Median SDR in dB (higher is better) on 8 tracks of the MUSDB18 test set, against the real studio stems:
+
+| | Vocals | Drums | Bass | Other | Instrumental |
+|---|---|---|---|---|---|
+| Music Shredder v2 (Demucs htdemucs_ft) | 9.72 | 7.17 | 11.32 | 5.64 | 13.16 |
+| **v3 High** | 12.89 | 7.22 | 11.35 | 6.42 | 16.17 |
+| **v3 Ultra** | **13.34** | **7.31** | **11.36** | **6.61** | **16.59** |
+
++3.6 dB cleaner vocals and +3.4 dB cleaner instrumentals than v2. *(Small sample of 7-second previews; treat as indicative.)*
+
 ---
 
-## CLI Usage / Komut Satırı Kullanımı
+## ⌨ CLI / Komut satırı
 
 ```bash
-music-shredder --check                       # FFmpeg, yt-dlp, engine + GPU status
+music-shredder --check                       # FFmpeg, yt-dlp, engine and GPU status
 music-shredder --install-engine              # one-time engine setup
 
-# One or many files / links
 music-shredder song.flac other.mp3 -q ultra -s 4 -f flac -o ./Stems
 music-shredder "https://www.youtube.com/watch?v=..." -q high -s 2 -f wav
+music-shredder --gui *.mp3                   # open files in the app's queue
 ```
 
-Options: `-q fast|high|ultra`, `-s 2|4|6`, `-f flac|wav|mp3|m4a|ogg`, `-o DIR`, `--keep-temp`. The v2 `--preset` flag still works.
+| Option | Values | Default |
+|---|---|---|
+| `-q, --quality` | `fast` `high` `ultra` | `high` |
+| `-s, --stems` | `2` `4` `6` | `4` |
+| `-f, --format` | `flac` `wav` `mp3` `m4a` `ogg` | `flac` |
+| `-o, --output` | folder | `~/Music/MusicShredder` |
+| `--keep-temp` | keep intermediate files | off |
 
 ---
 
-## Build & Tests / Derleme ve Testler
+## 🛠 Build from source / Kaynaktan derleme
 
 ```bash
 git clone https://github.com/omerseyfettinozd/Music-Shredder.git
 cd Music-Shredder
-cargo fmt --all -- --check
-cargo clippy --all-targets -- -D warnings
+cargo build --release          # binary: target/release/music-shredder
 cargo test
-cargo build --release
 ```
 
-Linux build needs ALSA headers (`libasound2-dev` / `alsa-lib`) for playback.
+Linux needs the ALSA and GUI headers: `libasound2-dev libgl1-mesa-dev libxkbcommon-dev libwayland-dev` (Debian/Ubuntu) or `alsa-lib` (Arch).
 
----
-
-## Project Structure / Proje Yapısı
+<details>
+<summary>Project structure</summary>
 
 ```text
-Music-Shredder/
-├── engine/worker.py      # Python separation engine (embedded into the binary)
-├── src/
-│   ├── main.rs           # GUI + CLI entrypoint
-│   ├── app.rs            # egui UI: queue, settings, mixer
-│   ├── theme.rs          # design tokens + shared widgets
-│   ├── engine.rs         # venv install, self-check, JSON-lines bridge to worker.py
-│   ├── pipeline.rs       # download → decode → separate → export job
-│   ├── player.rs         # sample-locked multi-stem player (rodio)
-│   ├── waveform.rs       # waveform peaks
-│   ├── converter.rs      # FFmpeg decode / high-quality export
-│   ├── downloader.rs     # yt-dlp runner
-│   ├── tools.rs          # binary discovery, paths
-│   ├── config.rs         # persistent settings
-│   └── icon.rs           # window icon
-└── .github/workflows/    # CI + releases
+engine/worker.py      Python separation engine (embedded into the binary)
+src/main.rs           GUI + CLI entry point
+src/app.rs            egui UI: queue, settings, mixer
+src/theme.rs          design tokens and shared widgets
+src/engine.rs         venv install, self-check, JSON-lines bridge to worker.py
+src/pipeline.rs       download → decode → separate → export
+src/player.rs         sample-locked multi-stem player (rodio)
+src/waveform.rs       waveform peaks
+src/converter.rs      FFmpeg decode and high-quality export
+src/downloader.rs     yt-dlp runner
+src/tools.rs          binary discovery, paths, file manager helpers
+src/config.rs         persistent settings
 ```
 
-Credits: separation runs on [python-audio-separator](https://github.com/nomadkaraoke/python-audio-separator) with models from the UVR community (Kimberley Jensen, viperx, unwa) and [Demucs](https://github.com/facebookresearch/demucs).
+</details>
+
+## Credits
+
+Separation runs on [python-audio-separator](https://github.com/nomadkaraoke/python-audio-separator) with models by the UVR community (Kimberley Jensen, viperx, unwa) and Meta's [Demucs](https://github.com/facebookresearch/demucs). Downloads use [yt-dlp](https://github.com/yt-dlp/yt-dlp); audio I/O uses [FFmpeg](https://ffmpeg.org).
+
+Only separate music you have the rights to use.
 
 ## License
 
