@@ -1,9 +1,0 @@
-yt-dlp>=2024.8.0
-customtkinter>=5.2.2
-
-[ai]
-demucs>=4.0.1
-
-[dev]
-pytest>=8.0.0
-ruff>=0.6.0
