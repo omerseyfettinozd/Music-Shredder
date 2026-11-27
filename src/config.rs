@@ -4,9 +4,9 @@ use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub enum AudioFormat {
-    #[default]
     Mp3,
     Wav,
+    #[default]
     Flac,
     M4a,
     Ogg,
@@ -14,9 +14,9 @@ pub enum AudioFormat {
 
 impl AudioFormat {
     pub const ALL: [AudioFormat; 5] = [
-        AudioFormat::Mp3,
-        AudioFormat::Wav,
         AudioFormat::Flac,
+        AudioFormat::Wav,
+        AudioFormat::Mp3,
         AudioFormat::M4a,
         AudioFormat::Ogg,
     ];
@@ -31,87 +31,117 @@ impl AudioFormat {
         }
     }
 
+    pub fn detail(self) -> &'static str {
+        match self {
+            AudioFormat::Mp3 => "320 kbps",
+            AudioFormat::Wav => "24-bit",
+            AudioFormat::Flac => "24-bit lossless",
+            AudioFormat::M4a => "AAC 320 kbps",
+            AudioFormat::Ogg => "Vorbis q8",
+        }
+    }
+
     pub fn parse(raw: &str) -> Option<Self> {
         match raw.trim().to_ascii_lowercase().trim_start_matches('.') {
             "mp3" => Some(AudioFormat::Mp3),
             "wav" => Some(AudioFormat::Wav),
             "flac" => Some(AudioFormat::Flac),
-            "m4a" => Some(AudioFormat::M4a),
+            "m4a" | "aac" => Some(AudioFormat::M4a),
             "ogg" => Some(AudioFormat::Ogg),
             _ => None,
         }
     }
 }
 
-#[allow(clippy::enum_variant_names)]
+/// Separation quality tier. Maps to model choices inside `engine/worker.py`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
-pub enum SeparationPreset {
-    Fast2Stem,
+pub enum Quality {
+    Fast,
     #[default]
-    Standard4Stem,
-    High4Stem,
+    High,
+    Ultra,
 }
 
-impl SeparationPreset {
-    #[allow(dead_code)]
-    pub const ALL: [SeparationPreset; 3] = [
-        SeparationPreset::Fast2Stem,
-        SeparationPreset::Standard4Stem,
-        SeparationPreset::High4Stem,
-    ];
+impl Quality {
+    pub const ALL: [Quality; 3] = [Quality::Fast, Quality::High, Quality::Ultra];
 
     pub fn id(self) -> &'static str {
         match self {
-            SeparationPreset::Fast2Stem => "fast_2stem",
-            SeparationPreset::Standard4Stem => "standard_4stem",
-            SeparationPreset::High4Stem => "high_4stem",
+            Quality::Fast => "fast",
+            Quality::High => "high",
+            Quality::Ultra => "ultra",
         }
     }
 
-    pub fn label(self) -> &'static str {
+    pub fn title(self) -> &'static str {
         match self {
-            SeparationPreset::Fast2Stem => "Fast (2-Stem: Vocals + Instrumental)",
-            SeparationPreset::Standard4Stem => "Standard (4-Stem: htdemucs)",
-            SeparationPreset::High4Stem => "High Quality (4-Stem: htdemucs_ft)",
+            Quality::Fast => "Fast",
+            Quality::High => "High",
+            Quality::Ultra => "Ultra",
         }
     }
 
-    pub fn model(self) -> &'static str {
+    pub fn blurb(self) -> &'static str {
         match self {
-            SeparationPreset::Fast2Stem | SeparationPreset::Standard4Stem => "htdemucs",
-            SeparationPreset::High4Stem => "htdemucs_ft",
-        }
-    }
-
-    pub fn shifts(self) -> u8 {
-        match self {
-            SeparationPreset::Fast2Stem | SeparationPreset::Standard4Stem => 1,
-            SeparationPreset::High4Stem => 2,
-        }
-    }
-
-    pub fn two_stems(self) -> Option<&'static str> {
-        match self {
-            SeparationPreset::Fast2Stem => Some("vocals"),
-            _ => None,
+            Quality::Fast => "BS-RoFormer · htdemucs",
+            Quality::High => "MelBand RoFormer · htdemucs_ft",
+            Quality::Ultra => "MelBand + BS-RoFormer ensemble",
         }
     }
 
     pub fn parse(raw: &str) -> Option<Self> {
         match raw.trim().to_ascii_lowercase().as_str() {
-            "fast_2stem" => Some(SeparationPreset::Fast2Stem),
-            "standard_4stem" => Some(SeparationPreset::Standard4Stem),
-            "high_4stem" => Some(SeparationPreset::High4Stem),
+            "fast" => Some(Quality::Fast),
+            "high" => Some(Quality::High),
+            "ultra" | "max" => Some(Quality::Ultra),
             _ => None,
         }
     }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
-pub enum SourceMode {
+pub enum StemSet {
+    Two,
     #[default]
-    Url,
-    LocalFile,
+    Four,
+    Six,
+}
+
+impl StemSet {
+    pub const ALL: [StemSet; 3] = [StemSet::Two, StemSet::Four, StemSet::Six];
+
+    pub fn count(self) -> u8 {
+        match self {
+            StemSet::Two => 2,
+            StemSet::Four => 4,
+            StemSet::Six => 6,
+        }
+    }
+
+    pub fn title(self) -> &'static str {
+        match self {
+            StemSet::Two => "2 stems",
+            StemSet::Four => "4 stems",
+            StemSet::Six => "6 stems",
+        }
+    }
+
+    pub fn blurb(self) -> &'static str {
+        match self {
+            StemSet::Two => "Vocals · Instrumental",
+            StemSet::Four => "+ Drums · Bass · Other",
+            StemSet::Six => "+ Guitar · Piano",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim() {
+            "2" => Some(StemSet::Two),
+            "4" => Some(StemSet::Four),
+            "6" => Some(StemSet::Six),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -119,9 +149,10 @@ pub enum SourceMode {
 pub struct AppConfig {
     pub output_dir: String,
     pub output_format: AudioFormat,
-    pub preset: SeparationPreset,
-    pub source_mode: SourceMode,
+    pub quality: Quality,
+    pub stems: StemSet,
     pub keep_temp: bool,
+    pub show_log: bool,
 }
 
 impl Default for AppConfig {
@@ -132,10 +163,11 @@ impl Default for AppConfig {
             .unwrap_or_else(|| PathBuf::from("MusicOutput"));
         Self {
             output_dir: default_out.to_string_lossy().into_owned(),
-            output_format: AudioFormat::Mp3,
-            preset: SeparationPreset::Standard4Stem,
-            source_mode: SourceMode::Url,
+            output_format: AudioFormat::Flac,
+            quality: Quality::High,
+            stems: StemSet::Four,
             keep_temp: false,
+            show_log: false,
         }
     }
 }
@@ -181,43 +213,51 @@ mod tests {
     use super::*;
 
     #[test]
-    fn format_and_preset_parsing() {
+    fn parsing() {
         assert_eq!(AudioFormat::parse(".MP3"), Some(AudioFormat::Mp3));
-        assert_eq!(AudioFormat::parse("flac"), Some(AudioFormat::Flac));
+        assert_eq!(AudioFormat::parse("aac"), Some(AudioFormat::M4a));
         assert_eq!(AudioFormat::parse("wma"), None);
-
-        assert_eq!(
-            SeparationPreset::parse("fast_2stem"),
-            Some(SeparationPreset::Fast2Stem)
-        );
-        assert_eq!(SeparationPreset::High4Stem.model(), "htdemucs_ft");
-        assert_eq!(SeparationPreset::High4Stem.shifts(), 2);
-        assert_eq!(SeparationPreset::Fast2Stem.two_stems(), Some("vocals"));
-        assert_eq!(SeparationPreset::parse("unknown"), None);
+        assert_eq!(Quality::parse("ULTRA"), Some(Quality::Ultra));
+        assert_eq!(Quality::parse("nope"), None);
+        assert_eq!(StemSet::parse("6").map(StemSet::count), Some(6));
     }
 
     #[test]
-    fn config_save_load_roundtrip() {
-        let dir = std::env::temp_dir().join("music_shredder_cfg_test");
+    fn old_config_files_still_load() {
+        let dir = std::env::temp_dir().join("music_shredder_cfg_legacy");
         let _ = fs::remove_dir_all(&dir);
-        let cfg_path = dir.join("config.json");
+        fs::create_dir_all(&dir).expect("mkdir");
+        let path = dir.join("config.json");
+        fs::write(
+            &path,
+            r#"{"output_dir":"/tmp/x","output_format":"Mp3","preset":"High4Stem","source_mode":"Url"}"#,
+        )
+        .expect("write");
+        let cfg = AppConfig::load_from(&path);
+        assert_eq!(cfg.output_dir, "/tmp/x");
+        assert_eq!(cfg.output_format, AudioFormat::Mp3);
+        assert_eq!(cfg.quality, Quality::High);
+        let _ = fs::remove_dir_all(&dir);
+    }
 
+    #[test]
+    fn roundtrip() {
+        let dir = std::env::temp_dir().join("music_shredder_cfg_rt");
+        let _ = fs::remove_dir_all(&dir);
+        let path = dir.join("config.json");
         let cfg = AppConfig {
             output_dir: "/tmp/stems".into(),
-            output_format: AudioFormat::Flac,
-            preset: SeparationPreset::High4Stem,
-            source_mode: SourceMode::LocalFile,
+            output_format: AudioFormat::Wav,
+            quality: Quality::Ultra,
+            stems: StemSet::Six,
             keep_temp: true,
+            show_log: true,
         };
-        cfg.save_to(&cfg_path);
-
-        let loaded = AppConfig::load_from(&cfg_path);
-        assert_eq!(loaded.output_dir, "/tmp/stems");
-        assert_eq!(loaded.output_format, AudioFormat::Flac);
-        assert_eq!(loaded.preset, SeparationPreset::High4Stem);
-        assert_eq!(loaded.source_mode, SourceMode::LocalFile);
-        assert!(loaded.keep_temp);
-
+        cfg.save_to(&path);
+        let loaded = AppConfig::load_from(&path);
+        assert_eq!(loaded.quality, Quality::Ultra);
+        assert_eq!(loaded.stems, StemSet::Six);
+        assert_eq!(loaded.output_format, AudioFormat::Wav);
         let _ = fs::remove_dir_all(&dir);
     }
 }

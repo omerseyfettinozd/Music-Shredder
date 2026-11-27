@@ -1,708 +1,1165 @@
-use crate::config::{AppConfig, AudioFormat, SeparationPreset, SourceMode};
+use crate::config::{AppConfig, AudioFormat, Quality, StemSet};
+use crate::engine::{self, EngineInfo};
 use crate::icon::generate_window_icon;
-use crate::pipeline::{PipelineEvent, ShredRequest, run_pipeline};
-use crate::tools::{EnvironmentStatus, check_environment, install_demucs_venv};
+use crate::pipeline::{JobUpdate, ShredRequest, ShredResult, run_pipeline};
+use crate::player::StemPlayer;
+use crate::theme::{self, *};
+use crate::tools::{find_binary, open_in_file_manager};
 use eframe::egui::{
-    self, Align, Button, Color32, ColorImage, CornerRadius, FontId, Frame, Layout, Margin,
-    ProgressBar, RichText, ScrollArea, Sense, Stroke, TextEdit, TextureHandle, TextureOptions,
-    Vec2,
+    self, Align, Color32, ColorImage, CornerRadius, Layout, Margin, RichText, ScrollArea, Sense,
+    Stroke, StrokeKind, TextEdit, TextureHandle, TextureOptions, Vec2,
 };
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{self, Receiver};
+use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread;
 use std::time::Duration;
 
-const BG_MAIN: Color32 = Color32::from_rgb(11, 15, 23);
-const BG_SURFACE: Color32 = Color32::from_rgb(19, 25, 38);
-const BG_SURFACE_ALT: Color32 = Color32::from_rgb(26, 34, 52);
-const BG_INPUT: Color32 = Color32::from_rgb(13, 18, 28);
-const BORDER_SUBTLE: Color32 = Color32::from_rgb(42, 55, 80);
-const TEXT_PRIMARY: Color32 = Color32::from_rgb(238, 243, 250);
-const TEXT_MUTED: Color32 = Color32::from_rgb(136, 151, 176);
-const ACCENT_CYAN: Color32 = Color32::from_rgb(45, 212, 191);
-const ACCENT_BLUE: Color32 = Color32::from_rgb(14, 165, 233);
-const ACCENT_AMBER: Color32 = Color32::from_rgb(251, 191, 36);
-const ACCENT_GREEN: Color32 = Color32::from_rgb(74, 222, 128);
-const ACCENT_RED: Color32 = Color32::from_rgb(248, 113, 113);
+const MEDIA_EXTS: [&str; 12] = [
+    "wav", "mp3", "flac", "m4a", "aac", "ogg", "opus", "aiff", "wma", "mp4", "mkv", "webm",
+];
+
+#[derive(Debug, Clone, PartialEq)]
+enum JobStatus {
+    Queued,
+    Running,
+    Done,
+    Failed(String),
+    Cancelled,
+}
+
+struct Job {
+    id: u64,
+    req: ShredRequest,
+    title: String,
+    status: JobStatus,
+    progress: f32,
+    stage: String,
+    result: Option<ShredResult>,
+}
+
+enum Msg {
+    Job(u64, JobUpdate),
+    JobDone(u64, Result<ShredResult, String>),
+    Engine(EngineInfo),
+    InstallLog(String),
+    InstallDone(Result<(), String>),
+}
+
+#[derive(PartialEq)]
+enum EngineState {
+    Probing,
+    Installing,
+    Known,
+}
 
 pub struct MusicShredderApp {
     config: AppConfig,
-    source_input: String,
-    env_status: EnvironmentStatus,
-    is_running: bool,
-    is_installing_ai: bool,
-    progress: f32,
-    status_text: String,
-    status_color: Color32,
+    url_input: String,
+    jobs: Vec<Job>,
+    next_id: u64,
+    selected: Option<u64>,
+    running: Option<(u64, Arc<AtomicBool>)>,
+    tx: Sender<Msg>,
+    rx: Receiver<Msg>,
+    engine: EngineInfo,
+    engine_state: EngineState,
+    has_ffmpeg: bool,
+    has_ytdlp: bool,
     logs: Vec<String>,
-    last_output_folder: Option<PathBuf>,
-    last_output_files: Vec<PathBuf>,
-    cancel_flag: Arc<AtomicBool>,
-    rx: Option<Receiver<PipelineEvent>>,
-    logo_texture: Option<TextureHandle>,
+    player: Option<(u64, StemPlayer)>,
+    player_error: Option<String>,
+    master: f32,
+    logo: Option<TextureHandle>,
+    toast: Option<(String, Color32)>,
 }
 
 impl MusicShredderApp {
-    pub fn new(config: AppConfig) -> Self {
-        let env_status = check_environment();
-        let mut logs = vec!["Music Shredder Studio ready.".to_string()];
-        logs.push(format!(
-            "FFmpeg : {}",
-            env_status
-                .ffmpeg
-                .as_ref()
-                .map_or_else(|| "NOT FOUND".into(), |p| p.display().to_string())
-        ));
-        logs.push(format!(
-            "yt-dlp : {}",
-            env_status
-                .yt_dlp
-                .as_ref()
-                .map_or_else(|| "NOT FOUND".into(), |p| p.display().to_string())
-        ));
-        logs.push(format!(
-            "Demucs : {}",
-            env_status.demucs_python.as_ref().map_or_else(
-                || "NOT FOUND — click 'Install AI Engine' above".into(),
-                |p| format!("OK ({})", p.display())
-            )
-        ));
-
-        Self {
+    pub fn new(cc: &eframe::CreationContext<'_>, config: AppConfig, initial: Vec<String>) -> Self {
+        theme::install(&cc.egui_ctx);
+        let (tx, rx) = mpsc::channel();
+        let probe_tx = tx.clone();
+        let ctx = cc.egui_ctx.clone();
+        thread::spawn(move || {
+            let _ = probe_tx.send(Msg::Engine(engine::probe()));
+            ctx.request_repaint();
+        });
+        let mut app = Self {
             config,
-            source_input: String::new(),
-            env_status,
-            is_running: false,
-            is_installing_ai: false,
-            progress: 0.0,
-            status_text: "Ready to shred".to_string(),
-            status_color: ACCENT_CYAN,
-            logs,
-            last_output_folder: None,
-            last_output_files: Vec::new(),
-            cancel_flag: Arc::new(AtomicBool::new(false)),
-            rx: None,
-            logo_texture: None,
+            url_input: String::new(),
+            jobs: Vec::new(),
+            next_id: 1,
+            selected: None,
+            running: None,
+            tx,
+            rx,
+            engine: EngineInfo::default(),
+            engine_state: EngineState::Probing,
+            has_ffmpeg: find_binary("ffmpeg").is_some(),
+            has_ytdlp: find_binary("yt-dlp").is_some(),
+            logs: vec![format!(
+                "Music Shredder v{} started.",
+                env!("CARGO_PKG_VERSION")
+            )],
+            player: None,
+            player_error: None,
+            master: 0.9,
+            logo: None,
+            toast: None,
+        };
+        for src in initial {
+            app.enqueue(src);
+        }
+        app
+    }
+
+    fn log(&mut self, line: impl Into<String>) {
+        self.logs.push(line.into());
+        if self.logs.len() > 2000 {
+            self.logs.drain(..500);
         }
     }
 
-    fn ensure_logo_texture(&mut self, ctx: &egui::Context) {
-        if self.logo_texture.is_some() {
+    // ── Queue ──────────────────────────────────────────────────────────────
+
+    fn enqueue(&mut self, source: String) {
+        let req = ShredRequest {
+            source,
+            output_dir: PathBuf::from(self.config.output_dir.trim()),
+            output_format: self.config.output_format,
+            quality: self.config.quality,
+            stems: self.config.stems,
+            keep_temp: self.config.keep_temp,
+        };
+        let id = self.next_id;
+        self.next_id += 1;
+        self.jobs.push(Job {
+            id,
+            title: req.display_name(),
+            req,
+            status: JobStatus::Queued,
+            progress: 0.0,
+            stage: "Queued".into(),
+            result: None,
+        });
+        self.config.save();
+    }
+
+    fn add_paths(&mut self, paths: Vec<PathBuf>) {
+        let mut added = 0;
+        for p in paths {
+            let ok = p
+                .extension()
+                .and_then(|e| e.to_str())
+                .is_some_and(|e| MEDIA_EXTS.iter().any(|m| m.eq_ignore_ascii_case(e)));
+            if ok {
+                self.enqueue(p.to_string_lossy().into_owned());
+                added += 1;
+            }
+        }
+        if added == 0 {
+            self.toast = Some(("No supported audio/video files in drop.".into(), WARN));
+        }
+    }
+
+    fn add_url(&mut self) {
+        let url = self.url_input.trim().to_string();
+        if !crate::downloader::is_valid_url(&url) {
+            self.toast = Some(("Paste a full http(s) link.".into(), WARN));
             return;
         }
-        let icon = generate_window_icon();
-        let image = ColorImage::from_rgba_unmultiplied(
-            [icon.width as usize, icon.height as usize],
-            &icon.rgba,
-        );
-        self.logo_texture = Some(ctx.load_texture("app_logo", image, TextureOptions::LINEAR));
+        if !self.has_ytdlp {
+            self.toast = Some(("yt-dlp is not installed; links need it.".into(), WARN));
+            return;
+        }
+        self.enqueue(url);
+        self.url_input.clear();
     }
 
-    fn poll_worker(&mut self) {
-        let mut finished = false;
-        if let Some(rx) = &self.rx {
-            while let Ok(ev) = rx.try_recv() {
-                match ev {
-                    PipelineEvent::Progress(pct, msg) => {
-                        self.progress = (pct / 100.0).clamp(0.0, 1.0);
-                        self.status_text = msg;
-                        self.status_color = ACCENT_CYAN;
-                    }
-                    PipelineEvent::Log(line) => {
-                        self.logs.push(line);
-                    }
-                    PipelineEvent::Done(folder, files) => {
-                        self.progress = 1.0;
-                        self.status_text = format!("Completed — {} stems ready", files.len());
-                        self.status_color = ACCENT_GREEN;
-                        self.logs
-                            .push(format!("Stems saved to: {}", folder.display()));
-                        self.last_output_folder = Some(folder);
-                        self.last_output_files = files;
-                        finished = true;
-                    }
-                    PipelineEvent::Error(err) => {
-                        self.status_text = "Stopped / Error".to_string();
-                        self.status_color = ACCENT_RED;
-                        self.logs.push(format!("ERROR: {err}"));
-                        finished = true;
-                    }
-                    PipelineEvent::SetupComplete(res) => {
-                        self.is_installing_ai = false;
-                        match res {
-                            Ok(py) => {
-                                self.env_status = check_environment();
-                                self.progress = 0.0;
-                                self.status_text = "AI Engine installed & ready".to_string();
-                                self.status_color = ACCENT_GREEN;
-                                self.logs.push(format!("Demucs ready at: {}", py.display()));
+    fn pump_queue(&mut self, ctx: &egui::Context) {
+        if self.running.is_some() || !self.engine.ready {
+            return;
+        }
+        let Some(job) = self.jobs.iter_mut().find(|j| j.status == JobStatus::Queued) else {
+            return;
+        };
+        job.status = JobStatus::Running;
+        job.stage = "Starting".into();
+        let id = job.id;
+        let req = job.req.clone();
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.running = Some((id, cancel.clone()));
+        if self.selected.is_none() {
+            self.selected = Some(id);
+        }
+        let tx = self.tx.clone();
+        let ctx = ctx.clone();
+        self.logs.push(format!(
+            "-- {} · {} · {} · .{}",
+            req.display_name(),
+            req.quality.title(),
+            req.stems.title(),
+            req.output_format.ext()
+        ));
+        thread::spawn(move || {
+            let res = run_pipeline(&req, &cancel, |u| {
+                let _ = tx.send(Msg::Job(id, u));
+                ctx.request_repaint();
+            });
+            let _ = tx.send(Msg::JobDone(id, res));
+            ctx.request_repaint();
+        });
+    }
+
+    fn cancel_job(&mut self, id: u64) {
+        if let Some((rid, flag)) = &self.running
+            && *rid == id
+        {
+            flag.store(true, Ordering::Relaxed);
+            if let Some(j) = self.jobs.iter_mut().find(|j| j.id == id) {
+                j.stage = "Cancelling…".into();
+            }
+            return;
+        }
+        self.jobs.retain(|j| j.id != id);
+        if self.selected == Some(id) {
+            self.selected = None;
+        }
+    }
+
+    fn start_install(&mut self) {
+        if self.engine_state == EngineState::Installing {
+            return;
+        }
+        self.engine_state = EngineState::Installing;
+        self.config.show_log = true;
+        self.log("-- Installing AI engine (audio-separator, RoFormer, Demucs)");
+        let tx = self.tx.clone();
+        thread::spawn(move || {
+            let tx2 = tx.clone();
+            let res = engine::install(|l| {
+                let _ = tx2.send(Msg::InstallLog(l.to_string()));
+            })
+            .map(|_| ());
+            let _ = tx.send(Msg::InstallDone(res));
+            let _ = tx.send(Msg::Engine(engine::probe()));
+        });
+    }
+
+    fn poll(&mut self) {
+        while let Ok(msg) = self.rx.try_recv() {
+            match msg {
+                Msg::Job(id, update) => {
+                    let mut log_line = None;
+                    if let Some(j) = self.jobs.iter_mut().find(|j| j.id == id) {
+                        match update {
+                            JobUpdate::Title(t) => j.title = t,
+                            JobUpdate::Progress { overall, stage } => {
+                                j.progress = overall;
+                                if j.stage != "Cancelling…" {
+                                    j.stage = stage;
+                                }
                             }
-                            Err(err) => {
-                                self.progress = 0.0;
-                                self.status_text = "AI Engine setup failed".to_string();
-                                self.status_color = ACCENT_RED;
-                                self.logs.push(format!("SETUP ERROR: {err}"));
+                            JobUpdate::Log(l) => log_line = Some(l),
+                        }
+                    }
+                    if let Some(l) = log_line {
+                        self.log(l);
+                    }
+                }
+                Msg::JobDone(id, res) => {
+                    self.running = None;
+                    let mut line = String::new();
+                    if let Some(j) = self.jobs.iter_mut().find(|j| j.id == id) {
+                        match res {
+                            Ok(r) => {
+                                line = format!("Done: {} -> {}", r.title, r.folder.display());
+                                j.title = r.title.clone();
+                                j.status = JobStatus::Done;
+                                j.progress = 1.0;
+                                j.stage = format!("{} stems", r.stems.len());
+                                j.result = Some(r);
+                            }
+                            Err(e) if e.contains("Cancelled") => {
+                                j.status = JobStatus::Cancelled;
+                                j.stage = "Cancelled".into();
+                            }
+                            Err(e) => {
+                                line = format!("Failed: {}: {e}", j.title);
+                                j.stage = "Failed".into();
+                                j.status = JobStatus::Failed(e);
                             }
                         }
-                        finished = true;
+                    }
+                    if !line.is_empty() {
+                        self.log(line);
+                    }
+                }
+                Msg::Engine(info) => {
+                    if let Some(err) = &info.error
+                        && !info.ready
+                    {
+                        self.log(format!("Engine: {err}"));
+                    } else if info.ready {
+                        self.log(format!(
+                            "Engine ready · {} {}",
+                            info.device,
+                            if info.cuda { "(CUDA)" } else { "" }
+                        ));
+                    }
+                    self.engine = info;
+                    if self.engine_state != EngineState::Installing {
+                        self.engine_state = EngineState::Known;
+                    }
+                }
+                Msg::InstallLog(l) => self.log(l),
+                Msg::InstallDone(res) => {
+                    self.engine_state = EngineState::Known;
+                    match res {
+                        Ok(()) => self.toast = Some(("AI engine installed.".into(), OK)),
+                        Err(e) => {
+                            self.log(format!("Install failed: {e}"));
+                            self.toast = Some(("Engine install failed — see log.".into(), DANGER));
+                        }
                     }
                 }
             }
         }
-        if finished {
-            self.is_running = false;
-            self.is_installing_ai = false;
-            self.rx = None;
+    }
+
+    fn ensure_player(&mut self, id: u64) {
+        if self.player.as_ref().is_some_and(|(pid, _)| *pid == id) {
+            return;
+        }
+        self.player = None;
+        self.player_error = None;
+        let Some(r) = self
+            .jobs
+            .iter()
+            .find(|j| j.id == id)
+            .and_then(|j| j.result.as_ref())
+        else {
+            return;
+        };
+        let paths = r.stems.iter().map(|s| s.path.clone()).collect();
+        match StemPlayer::load(paths, r.duration) {
+            Ok(p) => {
+                p.set_master(self.master);
+                self.player = Some((id, p));
+            }
+            Err(e) => self.player_error = Some(e),
         }
     }
 
-    fn start_ai_setup(&mut self) {
-        if self.is_running || self.is_installing_ai {
-            return;
-        }
-        let (tx, rx) = mpsc::channel();
-        self.rx = Some(rx);
-        self.is_installing_ai = true;
-        self.progress = 0.25;
-        self.status_text = "Installing Demucs AI engine...".to_string();
-        self.status_color = ACCENT_AMBER;
-        self.logs
-            .push("--- Setting up isolated AI environment ---".to_string());
+    // ── UI ─────────────────────────────────────────────────────────────────
 
-        thread::spawn(move || {
-            let res = install_demucs_venv(|msg| {
-                let _ = tx.send(PipelineEvent::Log(msg.to_string()));
+    fn top_bar(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal_centered(|ui| {
+            if let Some(tex) = &self.logo {
+                ui.add(egui::Image::new((tex.id(), Vec2::splat(26.0))));
+            }
+            ui.label(RichText::new("Music Shredder").size(FS_TITLE).strong());
+            ui.label(caption(format!("v{}", env!("CARGO_PKG_VERSION"))));
+
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                let log_label = if self.config.show_log {
+                    "Hide log"
+                } else {
+                    "Log"
+                };
+                if ghost_button(ui, log_label).clicked() {
+                    self.config.show_log = !self.config.show_log;
+                    self.config.save();
+                }
+                ui.add_space(SP_2);
+                self.engine_badge(ui);
+                tool_badge(ui, "yt-dlp", self.has_ytdlp);
+                tool_badge(ui, "FFmpeg", self.has_ffmpeg);
             });
-            let _ = tx.send(PipelineEvent::SetupComplete(res));
         });
     }
 
-    fn start_shredding(&mut self) {
-        let src = self.source_input.trim().to_string();
-        if src.is_empty() {
-            self.status_text = "Enter a YouTube URL or pick a local file first.".to_string();
-            self.status_color = ACCENT_AMBER;
-            return;
+    fn engine_badge(&mut self, ui: &mut egui::Ui) {
+        match self.engine_state {
+            EngineState::Probing => {
+                ui.spinner();
+                ui.label(caption("Checking AI engine…"));
+            }
+            EngineState::Installing => {
+                ui.spinner();
+                ui.label(
+                    RichText::new("Installing AI engine…")
+                        .size(FS_CAPTION)
+                        .color(WARN),
+                );
+            }
+            EngineState::Known if self.engine.ready => {
+                let (txt, col) = if self.engine.cuda {
+                    (format!("{} · CUDA", short_gpu(&self.engine.device)), OK)
+                } else {
+                    ("CPU mode (slow)".to_string(), WARN)
+                };
+                ui.label(RichText::new(txt).size(FS_CAPTION).color(col))
+                    .on_hover_text("AI engine: audio-separator (RoFormer + Demucs)");
+                status_dot(ui, col);
+            }
+            EngineState::Known => {
+                if primary_button(ui, "Install AI engine", true, 150.0)
+                    .on_hover_text(
+                        "Creates an isolated Python env and downloads models on first use (up to ~3.5 GB)",
+                    )
+                    .clicked()
+                {
+                    self.start_install();
+                }
+                ui.label(RichText::new("Engine missing").size(FS_CAPTION).color(WARN));
+            }
         }
-        if self.config.output_dir.trim().is_empty() {
-            self.status_text = "Choose an output folder first.".to_string();
-            self.status_color = ACCENT_AMBER;
-            return;
+    }
+
+    fn sidebar(&mut self, ui: &mut egui::Ui, hovering_files: bool) {
+        let w = ui.available_width();
+        ui.spacing_mut().item_spacing.y = SP_2;
+
+        section_label(ui, "Source");
+        // Drop zone
+        let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, 104.0), Sense::click());
+        let hot = hovering_files || resp.hovered();
+        let p = ui.painter();
+        p.rect(
+            rect,
+            CornerRadius::same(R_CARD),
+            if hot {
+                ACCENT.gamma_multiply(0.08)
+            } else {
+                BG_SUNKEN
+            },
+            Stroke::NONE,
+            StrokeKind::Inside,
+        );
+        dashed_rect(p, rect.shrink(0.5), if hot { ACCENT } else { LINE_STRONG });
+        p.text(
+            rect.center() - Vec2::new(0.0, 10.0),
+            egui::Align2::CENTER_CENTER,
+            if hovering_files {
+                "Release to add"
+            } else {
+                "Drop songs or videos here"
+            },
+            egui::FontId::proportional(FS_BODY),
+            if hot { TEXT } else { TEXT_DIM },
+        );
+        p.text(
+            rect.center() + Vec2::new(0.0, 12.0),
+            egui::Align2::CENTER_CENTER,
+            "or click to browse · batch supported",
+            egui::FontId::proportional(FS_CAPTION),
+            TEXT_FAINT,
+        );
+        if resp.clicked()
+            && let Some(files) = rfd::FileDialog::new()
+                .add_filter("Audio / Video", &MEDIA_EXTS)
+                .pick_files()
+        {
+            self.add_paths(files);
         }
 
-        // Refresh environment right before starting in case Demucs was just installed
-        self.env_status = check_environment();
-        if self.env_status.demucs_python.is_none() {
-            self.status_text = "Demucs is missing — click 'Install AI Engine'.".to_string();
-            self.status_color = ACCENT_AMBER;
-            self.logs
-                .push("Demucs missing. Click 'Install AI Engine' in the top bar.".to_string());
-            return;
+        ui.horizontal(|ui| {
+            let edit = ui.add(
+                TextEdit::singleline(&mut self.url_input)
+                    .hint_text("Paste a YouTube / SoundCloud link")
+                    .margin(Margin::symmetric(SP_2 as i8, 7))
+                    .desired_width(w - 64.0),
+            );
+            let enter = edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+            if ghost_button(ui, "Add").clicked() || enter {
+                self.add_url();
+            }
+        });
+
+        ui.add_space(SP_3);
+        section_label(ui, "Quality");
+        for q in Quality::ALL {
+            if option_card(ui, q.title(), q.blurb(), self.config.quality == q, w).clicked() {
+                self.config.quality = q;
+                self.config.save();
+            }
         }
 
-        self.config.save();
-        self.cancel_flag = Arc::new(AtomicBool::new(false));
-        let cancel = Arc::clone(&self.cancel_flag);
-        let (tx, rx) = mpsc::channel();
-        self.rx = Some(rx);
-        self.is_running = true;
-        self.progress = 0.02;
-        self.status_text = "Initializing pipeline...".to_string();
-        self.status_color = ACCENT_CYAN;
-        self.last_output_folder = None;
-        self.last_output_files.clear();
-        self.logs.push(format!(
-            "--- Starting ({}, .{}) ---",
-            self.config.preset.id(),
-            self.config.output_format.ext()
-        ));
+        ui.add_space(SP_3);
+        section_label(ui, "Stems");
+        if segmented(
+            ui,
+            &mut self.config.stems,
+            &StemSet::ALL.map(|s| (s, s.title())),
+            true,
+        ) {
+            self.config.save();
+        }
+        ui.label(caption(self.config.stems.blurb()));
 
-        let req = ShredRequest {
-            source: src,
-            is_local_file: self.config.source_mode == SourceMode::LocalFile,
-            output_dir: PathBuf::from(self.config.output_dir.trim()),
-            output_format: self.config.output_format,
-            preset: self.config.preset,
-            keep_temp: self.config.keep_temp,
+        ui.add_space(SP_3);
+        section_label(ui, "Export");
+        if segmented(
+            ui,
+            &mut self.config.output_format,
+            &AudioFormat::ALL.map(|f| (f, f.ext())),
+            true,
+        ) {
+            self.config.save();
+        }
+        ui.label(caption(self.config.output_format.detail()));
+
+        ui.horizontal(|ui| {
+            let folder = PathBuf::from(&self.config.output_dir);
+            let short = folder
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_else(|| self.config.output_dir.clone());
+            ui.label(
+                RichText::new(format!("Output: {short}"))
+                    .size(FS_CAPTION)
+                    .color(TEXT_DIM),
+            )
+            .on_hover_text(&self.config.output_dir);
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if ghost_button(ui, "Change").clicked()
+                    && let Some(f) = rfd::FileDialog::new()
+                        .set_directory(&self.config.output_dir)
+                        .pick_folder()
+                {
+                    self.config.output_dir = f.to_string_lossy().into_owned();
+                    self.config.save();
+                }
+                if ghost_button(ui, "Open").clicked() {
+                    open_in_file_manager(&folder);
+                }
+            });
+        });
+
+        ui.with_layout(Layout::bottom_up(Align::Min), |ui| {
+            let queued = self
+                .jobs
+                .iter()
+                .filter(|j| j.status == JobStatus::Queued)
+                .count();
+            let hint = if self.engine_state == EngineState::Probing {
+                "Checking the AI engine…"
+            } else if !self.engine.ready {
+                "Install the AI engine to start."
+            } else if self.running.is_some() {
+                "Processing — new songs join the queue."
+            } else if queued == 0 {
+                "Settings apply to songs you add next."
+            } else {
+                "Queued songs start automatically."
+            };
+            ui.label(caption(hint));
+        });
+    }
+
+    fn queue_panel(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("Queue").size(FS_TITLE).strong());
+            let done = self
+                .jobs
+                .iter()
+                .filter(|j| j.status == JobStatus::Done)
+                .count();
+            ui.label(caption(format!(
+                "{} songs · {} done",
+                self.jobs.len(),
+                done
+            )));
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                let finished = self
+                    .jobs
+                    .iter()
+                    .any(|j| !matches!(j.status, JobStatus::Queued | JobStatus::Running));
+                if finished && ghost_button(ui, "Clear finished").clicked() {
+                    self.jobs
+                        .retain(|j| matches!(j.status, JobStatus::Queued | JobStatus::Running));
+                    if let Some(sel) = self.selected
+                        && !self.jobs.iter().any(|j| j.id == sel)
+                    {
+                        self.selected = None;
+                        self.player = None;
+                    }
+                }
+            });
+        });
+
+        let mut action: Option<(u64, &'static str)> = None;
+        ScrollArea::vertical()
+            .id_salt("queue")
+            .max_height(ui.available_height())
+            .auto_shrink([false, true])
+            .show(ui, |ui| {
+                for job in &self.jobs {
+                    let selected = self.selected == Some(job.id);
+                    let resp = card_frame()
+                        .fill(if selected { BG_RAISED } else { BG_PANEL })
+                        .stroke(Stroke::new(
+                            1.0_f32,
+                            if selected { LINE_STRONG } else { LINE },
+                        ))
+                        .inner_margin(Margin::symmetric(SP_3 as i8, SP_2 as i8 + 2))
+                        .show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            ui.horizontal(|ui| {
+                                let (col, label) = match &job.status {
+                                    JobStatus::Queued => (TEXT_FAINT, "Queued".to_string()),
+                                    JobStatus::Running => (ACCENT, job.stage.clone()),
+                                    JobStatus::Done => (OK, job.stage.clone()),
+                                    JobStatus::Failed(_) => (DANGER, "Failed".to_string()),
+                                    JobStatus::Cancelled => (TEXT_FAINT, "Cancelled".to_string()),
+                                };
+                                status_dot(ui, col);
+                                ui.vertical(|ui| {
+                                    ui.spacing_mut().item_spacing.y = 2.0;
+                                    ui.add(
+                                        egui::Label::new(
+                                            RichText::new(&job.title).size(FS_BODY).strong(),
+                                        )
+                                        .truncate(),
+                                    );
+                                    ui.label(caption(format!(
+                                        "{} · {} · .{}",
+                                        job.req.quality.title(),
+                                        job.req.stems.title(),
+                                        job.req.output_format.ext()
+                                    )));
+                                });
+                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                    match job.status {
+                                        JobStatus::Queued | JobStatus::Running => {
+                                            if ghost_button(ui, "Cancel").clicked() {
+                                                action = Some((job.id, "cancel"));
+                                            }
+                                        }
+                                        JobStatus::Done => {
+                                            if ghost_button(ui, "Folder").clicked() {
+                                                action = Some((job.id, "open"));
+                                            }
+                                        }
+                                        _ => {
+                                            if ghost_button(ui, "Retry").clicked() {
+                                                action = Some((job.id, "retry"));
+                                            }
+                                        }
+                                    }
+                                    let right = if job.status == JobStatus::Running {
+                                        format!("{:.0}%", job.progress * 100.0)
+                                    } else {
+                                        String::new()
+                                    };
+                                    ui.label(
+                                        RichText::new(right)
+                                            .size(FS_CAPTION)
+                                            .monospace()
+                                            .color(TEXT_DIM),
+                                    );
+                                    ui.label(RichText::new(label).size(FS_CAPTION).color(col));
+                                });
+                            });
+                            if job.status == JobStatus::Running {
+                                thin_progress(ui, job.progress, ACCENT);
+                            }
+                            if let JobStatus::Failed(e) = &job.status {
+                                ui.add(
+                                    egui::Label::new(
+                                        RichText::new(e).size(FS_CAPTION).color(DANGER),
+                                    )
+                                    .truncate(),
+                                )
+                                .on_hover_text(e);
+                            }
+                        })
+                        .response;
+                    if resp.interact(Sense::click()).clicked() {
+                        action = Some((job.id, "select"));
+                    }
+                    ui.add_space(SP_1);
+                }
+            });
+
+        if let Some((id, what)) = action {
+            match what {
+                "cancel" => self.cancel_job(id),
+                "open" => {
+                    if let Some(r) = self
+                        .jobs
+                        .iter()
+                        .find(|j| j.id == id)
+                        .and_then(|j| j.result.as_ref())
+                    {
+                        open_in_file_manager(&r.folder);
+                    }
+                }
+                "retry" => {
+                    if let Some(j) = self.jobs.iter_mut().find(|j| j.id == id) {
+                        j.status = JobStatus::Queued;
+                        j.progress = 0.0;
+                        j.stage = "Queued".into();
+                    }
+                }
+                _ => self.selected = Some(id),
+            }
+        }
+    }
+
+    fn mixer_panel(&mut self, ui: &mut egui::Ui) {
+        let Some(id) = self.selected else {
+            return;
+        };
+        let has_result = self.jobs.iter().any(|j| j.id == id && j.result.is_some());
+        if !has_result {
+            return;
+        }
+        self.ensure_player(id);
+        let Some(job) = self.jobs.iter().find(|j| j.id == id) else {
+            return;
+        };
+        let Some(result) = job.result.as_ref() else {
+            return;
         };
 
-        thread::spawn(move || match run_pipeline(&req, &cancel, Some(&tx)) {
-            Ok((folder, files)) => {
-                let _ = tx.send(PipelineEvent::Done(folder, files));
+        card_frame().show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            // Transport
+            ui.horizontal(|ui| {
+                let playing = self.player.as_ref().is_some_and(|(_, p)| p.is_playing());
+                let (rect, resp) = ui.allocate_exact_size(Vec2::splat(36.0), Sense::click());
+                ui.painter().circle_filled(
+                    rect.center(),
+                    18.0,
+                    if resp.hovered() {
+                        ACCENT.gamma_multiply(0.85)
+                    } else {
+                        ACCENT
+                    },
+                );
+                draw_play_icon(ui.painter(), rect.center(), playing);
+                if resp.on_hover_text("Play / pause (Space)").clicked()
+                    && let Some((_, p)) = &mut self.player
+                {
+                    p.toggle();
+                }
+                ui.vertical(|ui| {
+                    ui.spacing_mut().item_spacing.y = 2.0;
+                    ui.add(
+                        egui::Label::new(RichText::new(&result.title).size(FS_TITLE).strong())
+                            .truncate(),
+                    );
+                    let pos = self.player.as_ref().map_or(0.0, |(_, p)| p.position());
+                    ui.label(
+                        RichText::new(format!("{} / {}", fmt_time(pos), fmt_time(result.duration)))
+                            .size(FS_CAPTION)
+                            .monospace()
+                            .color(TEXT_DIM),
+                    );
+                });
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if ghost_button(ui, "Open folder").clicked() {
+                        open_in_file_manager(&result.folder);
+                    }
+                    let resp = ui.add(
+                        egui::Slider::new(&mut self.master, 0.0..=1.0)
+                            .show_value(false)
+                            .trailing_fill(true),
+                    );
+                    if resp.changed()
+                        && let Some((_, p)) = &self.player
+                    {
+                        p.set_master(self.master);
+                    }
+                    ui.label(caption("Master"));
+                });
+            });
+            if let Some(err) = &self.player_error {
+                ui.label(
+                    RichText::new(format!("Playback unavailable: {err}"))
+                        .size(FS_CAPTION)
+                        .color(WARN),
+                );
             }
-            Err(err) => {
-                let _ = tx.send(PipelineEvent::Error(err));
+            ui.add_space(SP_2);
+
+            // Stem rows
+            let pos = self.player.as_ref().map_or(0.0, |(_, p)| p.position());
+            let dur = result.duration.max(0.001);
+            let mut seek_to = None;
+            let mut mix_changed = false;
+            ScrollArea::vertical().id_salt("stems").show(ui, |ui| {
+                for (i, stem) in result.stems.iter().enumerate() {
+                    let color = stem_color(&stem.name);
+                    ui.horizontal(|ui| {
+                        ui.set_height(STEM_ROW_H);
+                        // Label column
+                        ui.allocate_ui_with_layout(
+                            Vec2::new(150.0, STEM_ROW_H),
+                            Layout::top_down(Align::Min),
+                            |ui| {
+                                ui.add_space(SP_1);
+                                ui.horizontal(|ui| {
+                                    let (r, _) = ui
+                                        .allocate_exact_size(Vec2::new(3.0, 14.0), Sense::hover());
+                                    ui.painter().rect_filled(r, CornerRadius::same(1), color);
+                                    ui.label(
+                                        RichText::new(capitalize(&stem.name))
+                                            .size(FS_BODY)
+                                            .strong(),
+                                    );
+                                });
+                                if let Some((_, p)) = &mut self.player
+                                    && let Some(ch) = p.channels.get_mut(i)
+                                {
+                                    ui.horizontal(|ui| {
+                                        ui.spacing_mut().item_spacing.x = SP_1;
+                                        if toggle_chip(ui, "M", ch.mute, DANGER, "Mute").clicked() {
+                                            ch.mute = !ch.mute;
+                                            mix_changed = true;
+                                        }
+                                        if toggle_chip(ui, "S", ch.solo, WARN, "Solo").clicked() {
+                                            ch.solo = !ch.solo;
+                                            mix_changed = true;
+                                        }
+                                        ui.spacing_mut().slider_width = 70.0;
+                                        if ui
+                                            .add(
+                                                egui::Slider::new(&mut ch.volume, 0.0..=1.5)
+                                                    .show_value(false),
+                                            )
+                                            .on_hover_text("Stem volume")
+                                            .changed()
+                                        {
+                                            mix_changed = true;
+                                        }
+                                    });
+                                }
+                            },
+                        );
+                        // Waveform
+                        let w = ui.available_width() - 52.0;
+                        let (rect, resp) = ui.allocate_exact_size(
+                            Vec2::new(w.max(80.0), STEM_ROW_H - 6.0),
+                            Sense::click_and_drag(),
+                        );
+                        let muted = self.player.as_ref().is_some_and(|(_, p)| {
+                            let any_solo = p.channels.iter().any(|c| c.solo);
+                            p.channels
+                                .get(i)
+                                .is_some_and(|c| if any_solo { !c.solo } else { c.mute })
+                        });
+                        draw_waveform(ui.painter(), rect, &stem.peaks, color, muted, pos / dur);
+                        if (resp.clicked() || resp.dragged())
+                            && let Some(pt) = resp.interact_pointer_pos()
+                        {
+                            seek_to =
+                                Some(((pt.x - rect.left()) / rect.width()).clamp(0.0, 1.0) * dur);
+                        }
+                        if ui
+                            .add(
+                                egui::Button::new(RichText::new("Show").size(FS_BODY)).frame(false),
+                            )
+                            .on_hover_text(stem.path.display().to_string())
+                            .clicked()
+                        {
+                            open_in_file_manager(&stem.path);
+                        }
+                    });
+                }
+            });
+            if let Some((_, p)) = &mut self.player {
+                if mix_changed {
+                    p.apply_mix();
+                }
+                if let Some(t) = seek_to {
+                    p.seek(t);
+                }
             }
         });
     }
 
-    fn open_output_folder(&self) {
-        let target = self
-            .last_output_folder
-            .clone()
-            .unwrap_or_else(|| PathBuf::from(self.config.output_dir.trim()));
-        if !target.exists() {
-            return;
-        }
-        #[cfg(target_os = "windows")]
-        let _ = std::process::Command::new("explorer").arg(&target).spawn();
-        #[cfg(target_os = "macos")]
-        let _ = std::process::Command::new("open").arg(&target).spawn();
-        #[cfg(all(unix, not(target_os = "macos")))]
-        let _ = std::process::Command::new("xdg-open").arg(&target).spawn();
+    fn empty_state(&self, ui: &mut egui::Ui) {
+        ui.vertical_centered(|ui| {
+            ui.add_space(ui.available_height() * 0.22);
+            ui.label(
+                RichText::new("Split any song into studio stems")
+                    .size(FS_DISPLAY)
+                    .strong(),
+            );
+            ui.add_space(SP_2);
+            ui.label(
+                RichText::new(
+                    "Drop audio or video files on the window, or paste a link on the left.",
+                )
+                .color(TEXT_DIM),
+            );
+            ui.add_space(SP_5);
+            for (head, body) in [
+                (
+                    "RoFormer vocals",
+                    "The models that top community leaderboards, not just Demucs.",
+                ),
+                (
+                    "Lossless chain",
+                    "32-bit float processing, 24-bit FLAC/WAV or 320 kbps export.",
+                ),
+                (
+                    "Built-in mixer",
+                    "Audition stems with solo, mute and per-stem volume.",
+                ),
+            ] {
+                ui.label(RichText::new(head).size(FS_BODY).strong().color(TEXT));
+                ui.label(caption(body));
+                ui.add_space(SP_2);
+            }
+        });
     }
 }
 
 impl eframe::App for MusicShredderApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        self.ensure_logo_texture(ctx);
-        self.poll_worker();
-        if self.is_running || self.is_installing_ai {
-            ctx.request_repaint_after(Duration::from_millis(80));
+        if self.logo.is_none() {
+            let icon = generate_window_icon();
+            let image = ColorImage::from_rgba_unmultiplied(
+                [icon.width as usize, icon.height as usize],
+                &icon.rgba,
+            );
+            self.logo = Some(ctx.load_texture("logo", image, TextureOptions::LINEAR));
+        }
+        self.poll();
+        self.pump_queue(ctx);
+
+        let (dropped, hovering) = ctx.input(|i| {
+            (
+                i.raw
+                    .dropped_files
+                    .iter()
+                    .filter_map(|f| f.path.clone())
+                    .collect::<Vec<_>>(),
+                !i.raw.hovered_files.is_empty(),
+            )
+        });
+        if !dropped.is_empty() {
+            self.add_paths(dropped);
+        }
+        if ctx.input(|i| i.key_pressed(egui::Key::Space))
+            && !ctx.wants_keyboard_input()
+            && let Some((_, p)) = &mut self.player
+        {
+            p.toggle();
         }
 
-        apply_studio_theme(ctx);
+        let playing = self.player.as_ref().is_some_and(|(_, p)| p.is_playing());
+        if self.running.is_some() || self.engine_state != EngineState::Known || playing {
+            ctx.request_repaint_after(Duration::from_millis(if playing { 33 } else { 150 }));
+        }
 
-        let busy = self.is_running || self.is_installing_ai;
+        egui::TopBottomPanel::top("top")
+            .exact_height(52.0)
+            .frame(
+                egui::Frame::NONE
+                    .fill(BG_PANEL)
+                    .inner_margin(Margin::symmetric(SP_4 as i8, 0))
+                    .stroke(Stroke::new(1.0_f32, LINE)),
+            )
+            .show(ctx, |ui| self.top_bar(ui));
 
-        egui::CentralPanel::default()
-            .frame(Frame::NONE.fill(BG_MAIN).inner_margin(Margin::same(18)))
-            .show(ctx, |ui| {
-                ui.spacing_mut().item_spacing.y = 11.0;
-
-                // 1. Studio Header
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 10.0;
-                    if let Some(tex) = &self.logo_texture {
-                        ui.add(egui::Image::new((tex.id(), Vec2::splat(38.0))));
-                    }
-                    ui.vertical(|ui| {
-                        ui.spacing_mut().item_spacing.y = 1.0;
-                        ui.horizontal(|ui| {
-                            ui.label(
-                                RichText::new("MUSIC SHREDDER")
-                                    .font(FontId::proportional(19.0))
-                                    .strong()
-                                    .color(TEXT_PRIMARY),
-                            );
-                            badge(ui, "STUDIO", ACCENT_BLUE);
-                        });
-                        ui.label(
-                            RichText::new("AI Stem Separator & Audio Converter")
-                                .size(11.5)
-                                .color(TEXT_MUTED),
-                        );
-                    });
-
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        ui.spacing_mut().item_spacing.x = 6.0;
-                        if self.env_status.demucs_python.is_none() {
-                            let setup_btn = Button::new(
-                                RichText::new(if self.is_installing_ai {
-                                    "Installing..."
-                                } else {
-                                    "Install AI Engine"
-                                })
-                                .size(11.0)
-                                .strong()
-                                .color(Color32::BLACK),
-                            )
-                            .fill(ACCENT_AMBER)
-                            .corner_radius(CornerRadius::same(8))
-                            .min_size(Vec2::new(112.0, 26.0));
-                            if ui.add_enabled(!busy, setup_btn).clicked() {
-                                self.start_ai_setup();
-                            }
-                        }
-                        status_pill(ui, "Demucs", self.env_status.demucs_python.is_some());
-                        status_pill(ui, "yt-dlp", self.env_status.yt_dlp.is_some());
-                        status_pill(ui, "FFmpeg", self.env_status.ffmpeg.is_some());
-                    });
-                });
-
-                // 2. Source & Output Card
-                studio_card(ui, |ui| {
-                    ui.spacing_mut().item_spacing.y = 9.0;
-
-                    ui.horizontal(|ui| {
-                        let is_url = self.config.source_mode == SourceMode::Url;
-                        if pill_toggle(ui, "YouTube / URL", is_url, ACCENT_BLUE).clicked() && !busy
-                        {
-                            self.config.source_mode = SourceMode::Url;
-                            self.source_input.clear();
-                        }
-                        if pill_toggle(ui, "Local Audio File", !is_url, ACCENT_BLUE).clicked()
-                            && !busy
-                        {
-                            self.config.source_mode = SourceMode::LocalFile;
-                            self.source_input.clear();
-                        }
-
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            ui.label(
-                                RichText::new("Paste any track link or pick a local file")
-                                    .size(10.5)
-                                    .color(TEXT_MUTED),
-                            );
-                        });
-                    });
-
-                    // Source input row
-                    ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = 8.0;
-                        let is_local = self.config.source_mode == SourceMode::LocalFile;
-                        let btn_space = if is_local { 112.0 } else { 0.0 };
-                        let input_w = (ui.available_width() - btn_space).max(150.0);
-
-                        let hint = if is_local {
-                            "Choose .mp3, .wav, .flac, .m4a, .ogg, .mp4..."
-                        } else {
-                            "https://youtube.com/watch?v=... or https://youtu.be/..."
-                        };
-
-                        ui.add_enabled(
-                            !busy,
-                            TextEdit::singleline(&mut self.source_input)
-                                .hint_text(hint)
-                                .margin(Margin::symmetric(10, 7))
-                                .desired_width(input_w - 22.0),
-                        );
-
-                        if is_local
-                            && ui
-                                .add_enabled(
-                                    !busy,
-                                    Button::new("Browse File")
-                                        .fill(BG_SURFACE_ALT)
-                                        .corner_radius(CornerRadius::same(8))
-                                        .min_size(Vec2::new(104.0, 31.0)),
-                                )
-                                .clicked()
-                            && let Some(path) = rfd::FileDialog::new()
-                                .add_filter(
-                                    "Audio/Video",
-                                    &["wav", "mp3", "flac", "m4a", "ogg", "mp4", "mkv"],
-                                )
-                                .pick_file()
-                        {
-                            self.source_input = path.to_string_lossy().into_owned();
-                        }
-                    });
-
-                    // Output directory row
-                    ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = 8.0;
-                        let input_w = (ui.available_width() - 112.0).max(150.0);
-                        ui.add_enabled(
-                            !busy,
-                            TextEdit::singleline(&mut self.config.output_dir)
-                                .hint_text("Output folder")
-                                .margin(Margin::symmetric(10, 6))
-                                .desired_width(input_w - 22.0),
-                        );
-
-                        if ui
-                            .add_enabled(
-                                !busy,
-                                Button::new("Output Folder")
-                                    .fill(BG_SURFACE_ALT)
-                                    .corner_radius(CornerRadius::same(8))
-                                    .min_size(Vec2::new(104.0, 29.0)),
-                            )
-                            .clicked()
-                            && let Some(folder) = rfd::FileDialog::new().pick_folder()
-                        {
-                            self.config.output_dir = folder.to_string_lossy().into_owned();
-                            self.config.save();
-                        }
-                    });
-                });
-
-                // 3. Preset Cards & Format Strip
-                studio_card(ui, |ui| {
-                    ui.spacing_mut().item_spacing.y = 9.0;
-
-                    ui.label(
-                        RichText::new("SEPARATION ENGINE")
-                            .size(10.0)
-                            .strong()
-                            .color(TEXT_MUTED),
-                    );
-
-                    let card_w = (ui.available_width() - 16.0) / 3.0;
-                    ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = 8.0;
-                        for (preset, title, sub) in [
-                            (
-                                SeparationPreset::Fast2Stem,
-                                "Fast 2-Stem",
-                                "Vocals + Instrumental",
-                            ),
-                            (
-                                SeparationPreset::Standard4Stem,
-                                "Standard 4-Stem",
-                                "Vocals · Drums · Bass · Beat",
-                            ),
-                            (
-                                SeparationPreset::High4Stem,
-                                "Studio Pro",
-                                "htdemucs_ft · 2x Shifts",
-                            ),
-                        ] {
-                            let selected = self.config.preset == preset;
-                            if preset_card(ui, card_w, title, sub, selected).clicked() && !busy {
-                                self.config.preset = preset;
-                                self.config.save();
-                            }
-                        }
-                    });
-
-                    ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = 6.0;
-                        ui.label(
-                            RichText::new("EXPORT FORMAT:")
-                                .size(10.0)
-                                .strong()
-                                .color(TEXT_MUTED),
-                        );
-                        for fmt in AudioFormat::ALL {
-                            let active = self.config.output_format == fmt;
-                            if pill_toggle(ui, &fmt.ext().to_ascii_uppercase(), active, ACCENT_CYAN)
-                                .clicked()
-                                && !busy
-                            {
-                                self.config.output_format = fmt;
-                                self.config.save();
-                            }
-                        }
-
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            let action_btn = Button::new(
-                                RichText::new(if self.is_running {
-                                    "PROCESSING..."
-                                } else {
-                                    "SHRED AUDIO"
-                                })
-                                .size(12.5)
-                                .strong()
-                                .color(Color32::WHITE),
-                            )
-                            .fill(if busy { BG_SURFACE_ALT } else { ACCENT_BLUE })
-                            .corner_radius(CornerRadius::same(9))
-                            .min_size(Vec2::new(136.0, 32.0));
-
-                            if ui.add_enabled(!busy, action_btn).clicked() {
-                                self.start_shredding();
-                            }
-                        });
-                    });
-                });
-
-                // 4. Progress & Stems Card
-                studio_card(ui, |ui| {
-                    ui.spacing_mut().item_spacing.y = 7.0;
-                    ui.horizontal(|ui| {
-                        ui.label(
-                            RichText::new(&self.status_text)
-                                .size(12.5)
-                                .strong()
-                                .color(self.status_color),
-                        );
-
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            ui.spacing_mut().item_spacing.x = 6.0;
-                            if ui
-                                .add_enabled(
-                                    self.last_output_folder.is_some(),
-                                    Button::new("Open Folder")
-                                        .fill(BG_SURFACE_ALT)
-                                        .corner_radius(CornerRadius::same(7)),
-                                )
-                                .clicked()
-                            {
-                                self.open_output_folder();
-                            }
-
-                            if ui
-                                .add_enabled(
-                                    self.is_running,
-                                    Button::new(RichText::new("Cancel").color(ACCENT_RED))
-                                        .fill(BG_SURFACE_ALT)
-                                        .corner_radius(CornerRadius::same(7)),
-                                )
-                                .clicked()
-                            {
-                                self.cancel_flag.store(true, Ordering::Relaxed);
-                                self.status_text = "Cancelling...".to_string();
-                                self.status_color = ACCENT_AMBER;
-                            }
-                        });
-                    });
-
-                    ui.add(
-                        ProgressBar::new(self.progress)
-                            .fill(ACCENT_CYAN)
-                            .desired_height(8.0)
-                            .corner_radius(CornerRadius::same(4)),
-                    );
-
-                    if !self.last_output_files.is_empty() {
-                        ui.horizontal_wrapped(|ui| {
-                            ui.spacing_mut().item_spacing = Vec2::new(6.0, 4.0);
-                            for path in &self.last_output_files {
-                                if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
-                                    badge(ui, name, ACCENT_GREEN);
-                                }
-                            }
-                        });
-                    }
-                });
-
-                // 5. Log Console
-                Frame::NONE
-                    .fill(BG_INPUT)
-                    .stroke(Stroke::new(1.0_f32, BORDER_SUBTLE))
-                    .corner_radius(CornerRadius::same(10))
-                    .inner_margin(Margin::same(10))
-                    .show(ui, |ui| {
-                        ui.set_min_size(ui.available_size());
-                        ScrollArea::vertical().stick_to_bottom(true).show(ui, |ui| {
+        if self.config.show_log {
+            egui::TopBottomPanel::bottom("log")
+                .resizable(true)
+                .default_height(170.0)
+                .frame(
+                    egui::Frame::NONE
+                        .fill(BG_SUNKEN)
+                        .inner_margin(Margin::same(SP_3 as i8))
+                        .stroke(Stroke::new(1.0_f32, LINE)),
+                )
+                .show(ctx, |ui| {
+                    ScrollArea::vertical()
+                        .stick_to_bottom(true)
+                        .auto_shrink([false, false])
+                        .show(ui, |ui| {
                             for line in &self.logs {
                                 ui.label(
                                     RichText::new(line)
-                                        .font(FontId::monospace(10.8))
-                                        .color(TEXT_MUTED),
+                                        .monospace()
+                                        .size(FS_CAPTION)
+                                        .color(TEXT_DIM),
                                 );
                             }
                         });
+                });
+        }
+
+        egui::SidePanel::left("side")
+            .exact_width(SIDEBAR_W)
+            .resizable(false)
+            .frame(
+                egui::Frame::NONE
+                    .fill(BG_PANEL)
+                    .inner_margin(Margin::same(SP_4 as i8))
+                    .stroke(Stroke::new(1.0_f32, LINE)),
+            )
+            .show(ctx, |ui| self.sidebar(ui, hovering));
+
+        egui::CentralPanel::default()
+            .frame(
+                egui::Frame::NONE
+                    .fill(BG_APP)
+                    .inner_margin(Margin::same(SP_4 as i8)),
+            )
+            .show(ctx, |ui| {
+                if let Some((msg, col)) = self.toast.clone() {
+                    ui.horizontal(|ui| {
+                        status_dot(ui, col);
+                        ui.label(RichText::new(msg).size(FS_CAPTION).color(col));
+                        if ui.small_button("×").clicked() {
+                            self.toast = None;
+                        }
                     });
+                }
+                if self.jobs.is_empty() {
+                    self.empty_state(ui);
+                    return;
+                }
+                let has_mixer = self
+                    .selected
+                    .and_then(|id| self.jobs.iter().find(|j| j.id == id))
+                    .is_some_and(|j| j.result.is_some());
+                let queue_h = if has_mixer {
+                    (ui.available_height() * 0.36).max(140.0)
+                } else {
+                    ui.available_height()
+                };
+                ui.allocate_ui(Vec2::new(ui.available_width(), queue_h), |ui| {
+                    self.queue_panel(ui);
+                });
+                if has_mixer {
+                    ui.add_space(SP_3);
+                    self.mixer_panel(ui);
+                }
             });
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
-        self.cancel_flag.store(true, Ordering::Relaxed);
+        if let Some((_, c)) = &self.running {
+            c.store(true, Ordering::Relaxed);
+        }
         self.config.save();
     }
 }
 
-fn studio_card(ui: &mut egui::Ui, add_contents: impl FnOnce(&mut egui::Ui)) {
-    Frame::NONE
-        .fill(BG_SURFACE)
-        .stroke(Stroke::new(1.0_f32, BORDER_SUBTLE))
-        .corner_radius(CornerRadius::same(12))
-        .inner_margin(Margin::same(12))
-        .show(ui, add_contents);
+// ── Painting helpers ─────────────────────────────────────────────────────
+
+fn tool_badge(ui: &mut egui::Ui, name: &str, ok: bool) {
+    let col = if ok { TEXT_DIM } else { WARN };
+    ui.label(RichText::new(name).size(FS_CAPTION).color(col))
+        .on_hover_text(if ok { "Found" } else { "Not found on PATH" });
+    status_dot(ui, if ok { OK } else { WARN });
 }
 
-fn preset_card(
-    ui: &mut egui::Ui,
-    width: f32,
-    title: &str,
-    subtitle: &str,
-    selected: bool,
-) -> egui::Response {
-    let desired = Vec2::new(width.max(120.0), 50.0);
-    let (rect, resp) = ui.allocate_exact_size(desired, Sense::click());
-    let bg = if selected {
-        ACCENT_BLUE.gamma_multiply(0.18)
-    } else if resp.hovered() {
-        BG_SURFACE_ALT
+fn short_gpu(name: &str) -> String {
+    name.replace("NVIDIA ", "")
+        .replace("GeForce ", "")
+        .replace(" Laptop GPU", " Laptop")
+}
+
+fn capitalize(s: &str) -> String {
+    let mut c = s.chars();
+    c.next()
+        .map(|f| f.to_uppercase().collect::<String>() + c.as_str())
+        .unwrap_or_default()
+}
+
+fn dashed_rect(p: &egui::Painter, r: egui::Rect, color: Color32) {
+    let stroke = Stroke::new(1.0_f32, color);
+    let corners = [
+        r.left_top(),
+        r.right_top(),
+        r.right_bottom(),
+        r.left_bottom(),
+        r.left_top(),
+    ];
+    for w in corners.windows(2) {
+        p.extend(egui::Shape::dashed_line(&[w[0], w[1]], stroke, 6.0, 4.0));
+    }
+}
+
+fn draw_play_icon(p: &egui::Painter, c: egui::Pos2, playing: bool) {
+    if playing {
+        for dx in [-4.0, 4.0] {
+            p.rect_filled(
+                egui::Rect::from_center_size(c + Vec2::new(dx, 0.0), Vec2::new(4.0, 13.0)),
+                CornerRadius::same(1),
+                ACCENT_TEXT,
+            );
+        }
     } else {
-        BG_INPUT
+        p.add(egui::Shape::convex_polygon(
+            vec![
+                c + Vec2::new(-4.0, -7.0),
+                c + Vec2::new(7.0, 0.0),
+                c + Vec2::new(-4.0, 7.0),
+            ],
+            ACCENT_TEXT,
+            Stroke::NONE,
+        ));
+    }
+}
+
+fn draw_waveform(
+    p: &egui::Painter,
+    rect: egui::Rect,
+    peaks: &[(f32, f32)],
+    color: Color32,
+    muted: bool,
+    playhead: f32,
+) {
+    p.rect_filled(rect, CornerRadius::same(R_CONTROL), BG_SUNKEN);
+    if peaks.is_empty() {
+        return;
+    }
+    let cols = rect.width().max(1.0) as usize;
+    let mid = rect.center().y;
+    let half = rect.height() * 0.46;
+    let played_x = rect.left() + rect.width() * playhead.clamp(0.0, 1.0);
+    let base = if muted {
+        TEXT_FAINT.gamma_multiply(0.5)
+    } else {
+        color
     };
-    let border = if selected { ACCENT_CYAN } else { BORDER_SUBTLE };
-
-    ui.painter().rect(
-        rect,
-        CornerRadius::same(9),
-        bg,
-        Stroke::new(if selected { 1.4_f32 } else { 1.0_f32 }, border),
-        egui::StrokeKind::Inside,
-    );
-
-    let inner = rect.shrink2(Vec2::new(10.0, 8.0));
-    ui.painter().text(
-        inner.left_top(),
-        egui::Align2::LEFT_TOP,
-        title,
-        FontId::proportional(12.5),
-        if selected { TEXT_PRIMARY } else { TEXT_MUTED },
-    );
-    ui.painter().text(
-        inner.left_bottom(),
-        egui::Align2::LEFT_BOTTOM,
-        subtitle,
-        FontId::proportional(10.0),
-        if selected { ACCENT_CYAN } else { TEXT_MUTED },
-    );
-    resp
-}
-
-fn pill_toggle(ui: &mut egui::Ui, label: &str, active: bool, accent: Color32) -> egui::Response {
-    let btn = Button::new(RichText::new(label).size(11.0).strong().color(if active {
-        Color32::WHITE
-    } else {
-        TEXT_MUTED
-    }))
-    .fill(if active {
-        accent.gamma_multiply(0.32)
-    } else {
-        BG_INPUT
-    })
-    .stroke(Stroke::new(
-        1.0_f32,
-        if active { accent } else { BORDER_SUBTLE },
-    ))
-    .corner_radius(CornerRadius::same(7))
-    .min_size(Vec2::new(52.0, 26.0));
-    ui.add(btn)
-}
-
-fn badge(ui: &mut egui::Ui, text: &str, color: Color32) {
-    Frame::NONE
-        .fill(color.gamma_multiply(0.14))
-        .stroke(Stroke::new(1.0_f32, color.gamma_multiply(0.5)))
-        .corner_radius(CornerRadius::same(6))
-        .inner_margin(Margin::symmetric(7, 2))
-        .show(ui, |ui| {
-            ui.label(
-                RichText::new(text)
-                    .font(FontId::monospace(9.5))
-                    .strong()
-                    .color(color),
-            );
-        });
-}
-
-fn status_pill(ui: &mut egui::Ui, name: &str, ok: bool) {
-    let col = if ok { ACCENT_GREEN } else { ACCENT_AMBER };
-    Frame::NONE
-        .fill(col.gamma_multiply(0.10))
-        .stroke(Stroke::new(1.0_f32, col.gamma_multiply(0.45)))
-        .corner_radius(CornerRadius::same(8))
-        .inner_margin(Margin::symmetric(8, 3))
-        .show(ui, |ui| {
-            ui.label(
-                RichText::new(format!("{name}: {}", if ok { "OK" } else { "Missing" }))
-                    .font(FontId::monospace(10.0))
-                    .color(col),
-            );
-        });
-}
-
-fn apply_studio_theme(ctx: &egui::Context) {
-    let mut v = egui::Visuals::dark();
-    v.window_fill = BG_SURFACE;
-    v.panel_fill = BG_MAIN;
-    v.extreme_bg_color = BG_INPUT;
-    v.widgets.inactive.bg_fill = BG_INPUT;
-    v.widgets.inactive.bg_stroke = Stroke::new(1.0_f32, BORDER_SUBTLE);
-    v.widgets.hovered.bg_fill = BG_SURFACE_ALT;
-    v.widgets.hovered.bg_stroke = Stroke::new(1.0_f32, ACCENT_BLUE);
-    v.widgets.active.bg_fill = ACCENT_BLUE;
-    v.selection.bg_fill = ACCENT_BLUE.gamma_multiply(0.45);
-    v.selection.stroke = Stroke::new(1.2_f32, ACCENT_CYAN);
-    ctx.set_visuals(v);
+    for x in 0..cols {
+        let a = x * peaks.len() / cols;
+        let b = ((x + 1) * peaks.len() / cols).max(a + 1).min(peaks.len());
+        let (mut lo, mut hi) = (0.0_f32, 0.0_f32);
+        for &(l, h) in &peaks[a..b] {
+            lo = lo.min(l);
+            hi = hi.max(h);
+        }
+        let px = rect.left() + x as f32 + 0.5;
+        let col = if px <= played_x {
+            base
+        } else {
+            base.gamma_multiply(0.45)
+        };
+        let top = mid - hi.clamp(0.0, 1.0) * half;
+        let bot = mid - lo.clamp(-1.0, 0.0) * half;
+        p.line_segment(
+            [egui::pos2(px, top), egui::pos2(px, bot.max(top + 1.0))],
+            Stroke::new(1.0_f32, col),
+        );
+    }
+    if playhead > 0.0 {
+        p.line_segment(
+            [
+                egui::pos2(played_x, rect.top()),
+                egui::pos2(played_x, rect.bottom()),
+            ],
+            Stroke::new(1.5_f32, TEXT),
+        );
+    }
 }

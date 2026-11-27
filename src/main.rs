@@ -4,100 +4,121 @@ mod app;
 mod config;
 mod converter;
 mod downloader;
+mod engine;
 mod icon;
 mod pipeline;
-mod separator;
+mod player;
+mod theme;
 mod tools;
+mod waveform;
 
 use app::MusicShredderApp;
-use config::{AppConfig, AudioFormat, SeparationPreset};
+use config::{AppConfig, AudioFormat, Quality, StemSet};
 use eframe::egui::{Vec2, ViewportBuilder};
-use pipeline::{PipelineEvent, ShredRequest, run_pipeline};
+use pipeline::{JobUpdate, ShredRequest, run_pipeline};
 use std::path::PathBuf;
 use std::process;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
-use std::sync::mpsc;
-use tools::check_environment;
 
+#[derive(Debug)]
 enum CliAction {
-    Gui,
+    Gui(Vec<String>),
     Check,
+    Install,
     Help,
-    Run(ShredRequest),
+    Run(Vec<ShredRequest>),
+}
+
+fn take(args: &[String], i: &mut usize, name: &str) -> Result<String, String> {
+    *i += 1;
+    args.get(*i)
+        .cloned()
+        .ok_or_else(|| format!("Missing value for {name}"))
 }
 
 fn parse_cli(args: &[String]) -> Result<CliAction, String> {
     if args.is_empty() {
-        return Ok(CliAction::Gui);
+        return Ok(CliAction::Gui(Vec::new()));
     }
-
-    let mut url: Option<String> = None;
-    let mut file: Option<String> = None;
-    let mut output = PathBuf::from("MusicOutput");
-    let mut fmt = AudioFormat::Mp3;
-    let mut preset = SeparationPreset::Standard4Stem;
-    let mut check = false;
+    let defaults = AppConfig::default();
+    let mut sources: Vec<String> = Vec::new();
+    let mut output = PathBuf::from(defaults.output_dir);
+    let mut fmt = AudioFormat::Flac;
+    let mut quality = Quality::High;
+    let mut stems = StemSet::Four;
+    let mut keep_temp = false;
+    let mut gui = false;
 
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
             "-h" | "--help" => return Ok(CliAction::Help),
-            "--check" => check = true,
-            "--url" => {
-                i += 1;
-                url = Some(args.get(i).ok_or("Missing value for --url")?.clone());
-            }
-            "--file" => {
-                i += 1;
-                file = Some(args.get(i).ok_or("Missing value for --file")?.clone());
-            }
-            "-o" | "--output" => {
-                i += 1;
-                let val = args.get(i).ok_or("Missing value for --output")?;
-                output = PathBuf::from(val);
-            }
+            "--check" => return Ok(CliAction::Check),
+            "--install-engine" => return Ok(CliAction::Install),
+            "--keep-temp" => keep_temp = true,
+            "--gui" => gui = true,
+            "--url" | "--file" | "-i" | "--input" => sources.push(take(args, &mut i, "--input")?),
+            "-o" | "--output" => output = PathBuf::from(take(args, &mut i, "--output")?),
             "-f" | "--format" => {
-                i += 1;
-                let val = args.get(i).ok_or("Missing value for --format")?;
-                fmt = AudioFormat::parse(val).ok_or_else(|| format!("Invalid format: {val}"))?;
+                let v = take(args, &mut i, "--format")?;
+                fmt = AudioFormat::parse(&v).ok_or_else(|| format!("Invalid format: {v}"))?;
             }
+            "-q" | "--quality" => {
+                let v = take(args, &mut i, "--quality")?;
+                quality = Quality::parse(&v).ok_or_else(|| format!("Invalid quality: {v}"))?;
+            }
+            "-s" | "--stems" => {
+                let v = take(args, &mut i, "--stems")?;
+                stems = StemSet::parse(&v).ok_or_else(|| format!("Invalid stem count: {v}"))?;
+            }
+            // v2 compatibility
             "-p" | "--preset" => {
-                i += 1;
-                let val = args.get(i).ok_or("Missing value for --preset")?;
-                preset =
-                    SeparationPreset::parse(val).ok_or_else(|| format!("Invalid preset: {val}"))?;
+                let v = take(args, &mut i, "--preset")?;
+                (quality, stems) = match v.as_str() {
+                    "fast_2stem" => (Quality::Fast, StemSet::Two),
+                    "standard_4stem" => (Quality::Fast, StemSet::Four),
+                    "high_4stem" => (Quality::High, StemSet::Four),
+                    _ => return Err(format!("Invalid preset: {v}")),
+                };
             }
+            other if !other.starts_with('-') => sources.push(other.to_string()),
             other => return Err(format!("Unknown argument: {other}")),
         }
         i += 1;
     }
 
-    if check {
-        return Ok(CliAction::Check);
+    if sources.is_empty() || gui {
+        return Ok(CliAction::Gui(sources));
     }
-
-    match (url, file) {
-        (Some(_), Some(_)) => Err("Use either --url or --file, not both.".to_string()),
-        (Some(u), None) => Ok(CliAction::Run(ShredRequest {
-            source: u,
-            is_local_file: false,
-            output_dir: output,
-            output_format: fmt,
-            preset,
-            keep_temp: false,
-        })),
-        (None, Some(f)) => Ok(CliAction::Run(ShredRequest {
-            source: f,
-            is_local_file: true,
-            output_dir: output,
-            output_format: fmt,
-            preset,
-            keep_temp: false,
-        })),
-        (None, None) => Ok(CliAction::Gui),
-    }
+    Ok(CliAction::Run(
+        sources
+            .into_iter()
+            .map(|source| ShredRequest {
+                source,
+                output_dir: output.clone(),
+                output_format: fmt,
+                quality,
+                stems,
+                keep_temp,
+            })
+            .collect(),
+    ))
 }
+
+const HELP: &str = "Usage:
+  music-shredder                              Launch the GUI
+  music-shredder <FILE|URL>... [OPTIONS]      Separate files or links (batch)
+  music-shredder --check                      Show FFmpeg, yt-dlp and AI engine status
+  music-shredder --install-engine             Install the AI engine (Python venv + models)
+
+Options:
+  -q, --quality <fast|high|ultra>   Separation quality (default: high)
+  -s, --stems <2|4|6>               Stem set (default: 4)
+  -f, --format <flac|wav|mp3|m4a|ogg>  Export format (default: flac)
+  -o, --output <DIR>                Output folder (default: ~/Music/MusicShredder)
+      --keep-temp                   Keep intermediate files
+      --gui                         Open the given files/links in the GUI queue";
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -110,91 +131,88 @@ fn main() {
     };
 
     match action {
-        CliAction::Help => {
-            println!(
-                "Music Shredder v{}\n\n\
-                Usage:\n  \
-                music-shredder                          Launch GUI\n  \
-                music-shredder --check                  Check FFmpeg, yt-dlp, and Demucs\n  \
-                music-shredder --file <PATH> [OPTIONS]  Separate a local audio file\n  \
-                music-shredder --url <URL> [OPTIONS]    Download and separate from URL\n\n\
-                Options:\n  \
-                -o, --output <DIR>      Output folder (default: MusicOutput)\n  \
-                -f, --format <FMT>      mp3 | wav | flac | m4a | ogg (default: mp3)\n  \
-                -p, --preset <PRESET>   fast_2stem | standard_4stem | high_4stem",
-                env!("CARGO_PKG_VERSION")
-            );
-        }
+        CliAction::Help => println!("Music Shredder v{}\n\n{HELP}", env!("CARGO_PKG_VERSION")),
         CliAction::Check => {
-            let status = check_environment();
-            println!(
-                "FFmpeg: {}",
-                status
-                    .ffmpeg
-                    .as_ref()
-                    .map_or_else(|| "missing".into(), |p| p.display().to_string())
-            );
-            println!(
-                "FFprobe: {}",
-                status
-                    .ffprobe
-                    .as_ref()
-                    .map_or_else(|| "missing".into(), |p| p.display().to_string())
-            );
-            println!(
-                "yt-dlp: {}",
-                status
-                    .yt_dlp
-                    .as_ref()
-                    .map_or_else(|| "missing".into(), |p| p.display().to_string())
-            );
-            println!(
-                "Demucs: {}",
-                status
-                    .demucs_python
-                    .as_ref()
-                    .map_or_else(|| "missing".into(), |p| p.display().to_string())
-            );
-            if !status.is_ready_for_local() {
+            let show = |name: &str, p: Option<PathBuf>| {
+                println!(
+                    "{name:<8} {}",
+                    p.map_or_else(|| "missing".into(), |p| p.display().to_string())
+                )
+            };
+            show("FFmpeg", tools::find_binary("ffmpeg"));
+            show("yt-dlp", tools::find_binary("yt-dlp"));
+            let info = engine::probe();
+            if info.ready {
+                println!(
+                    "Engine   ready · {} {}",
+                    info.device,
+                    if info.cuda { "(CUDA)" } else { "(CPU)" }
+                );
+            } else {
+                println!(
+                    "Engine   {}",
+                    info.error.unwrap_or_else(|| "missing".into())
+                );
                 process::exit(1);
             }
         }
-        CliAction::Run(req) => {
+        CliAction::Install => match engine::install(|l| println!("{l}")) {
+            Ok(_) => println!("Engine installed."),
+            Err(e) => {
+                eprintln!("Install failed: {e}");
+                process::exit(1);
+            }
+        },
+        CliAction::Run(reqs) => {
             let cancel = Arc::new(AtomicBool::new(false));
-            let (tx, rx) = mpsc::channel();
-            let handle = std::thread::spawn(move || run_pipeline(&req, &cancel, Some(&tx)));
-            while let Ok(ev) = rx.recv() {
-                match ev {
-                    PipelineEvent::Progress(pct, msg) => println!("[{pct:5.1}%] {msg}"),
-                    PipelineEvent::Log(msg) => println!("{msg}"),
-                    PipelineEvent::Done(_, _)
-                    | PipelineEvent::Error(_)
-                    | PipelineEvent::SetupComplete(_) => {}
+            let mut failed = 0;
+            for req in reqs {
+                println!("── {}", req.display_name());
+                let mut last = -1;
+                let res = run_pipeline(&req, &cancel, |u| match u {
+                    JobUpdate::Progress { overall, stage } => {
+                        let pct = (overall * 100.0) as i32;
+                        if pct != last {
+                            last = pct;
+                            println!("[{pct:3}%] {stage}");
+                        }
+                    }
+                    JobUpdate::Log(l) => println!("      {l}"),
+                    JobUpdate::Title(_) => {}
+                });
+                match res {
+                    Ok(r) => {
+                        println!("Done → {}", r.folder.display());
+                        for s in r.stems {
+                            println!("  {}", s.path.display());
+                        }
+                    }
+                    Err(e) => {
+                        eprintln!("Error: {e}");
+                        failed += 1;
+                    }
                 }
             }
-            match handle.join() {
-                Ok(Ok((folder, _))) => println!("Done! Output folder: {}", folder.display()),
-                Ok(Err(err)) => {
-                    eprintln!("Error: {err}");
-                    process::exit(1);
-                }
-                Err(_) => process::exit(1),
+            if failed > 0 {
+                process::exit(1);
             }
         }
-        CliAction::Gui => {
+        CliAction::Gui(initial) => {
             let config = AppConfig::load();
             let options = eframe::NativeOptions {
                 viewport: ViewportBuilder::default()
                     .with_title("Music Shredder")
-                    .with_inner_size(Vec2::new(780.0, 630.0))
-                    .with_min_inner_size(Vec2::new(700.0, 560.0))
+                    .with_app_id("music-shredder")
+                    .with_inner_size(Vec2::new(1180.0, 760.0))
+                    .with_min_inner_size(Vec2::new(940.0, 620.0))
+                    .with_drag_and_drop(true)
                     .with_icon(Arc::new(icon::generate_window_icon())),
                 ..Default::default()
             };
             if let Err(err) = eframe::run_native(
                 "Music Shredder",
                 options,
-                Box::new(move |_cc| Ok(Box::new(MusicShredderApp::new(config)))),
+                Box::new(move |cc| Ok(Box::new(MusicShredderApp::new(cc, config, initial)))),
             ) {
                 eprintln!("GUI error: {err}");
                 process::exit(1);
@@ -208,35 +226,45 @@ mod tests {
     use super::*;
 
     #[test]
-    fn cli_parses_file_and_options() {
-        let args = vec![
-            "--file".into(),
-            "track.wav".into(),
-            "-f".into(),
-            "flac".into(),
-            "-p".into(),
-            "high_4stem".into(),
-            "-o".into(),
-            "/tmp/out".into(),
-        ];
-        let CliAction::Run(req) = parse_cli(&args).expect("parse") else {
+    fn cli_parses_batch_and_options() {
+        let args: Vec<String> = [
+            "a.wav",
+            "--url",
+            "https://youtu.be/x",
+            "-q",
+            "ultra",
+            "-s",
+            "6",
+            "-f",
+            "wav",
+            "-o",
+            "/tmp/out",
+        ]
+        .map(String::from)
+        .to_vec();
+        let CliAction::Run(reqs) = parse_cli(&args).expect("parse") else {
             panic!("expected Run");
         };
-        assert!(req.is_local_file);
-        assert_eq!(req.source, "track.wav");
-        assert_eq!(req.output_format, AudioFormat::Flac);
-        assert_eq!(req.preset, SeparationPreset::High4Stem);
-        assert_eq!(req.output_dir, PathBuf::from("/tmp/out"));
+        assert_eq!(reqs.len(), 2);
+        assert!(reqs[1].is_url());
+        assert_eq!(reqs[0].quality, Quality::Ultra);
+        assert_eq!(reqs[0].stems, StemSet::Six);
+        assert_eq!(reqs[0].output_format, AudioFormat::Wav);
+        assert_eq!(reqs[0].output_dir, PathBuf::from("/tmp/out"));
     }
 
     #[test]
-    fn cli_rejects_url_and_file_together() {
-        let args = vec![
-            "--url".into(),
-            "https://youtu.be/x".into(),
-            "--file".into(),
-            "a.wav".into(),
-        ];
-        assert!(parse_cli(&args).is_err());
+    fn cli_keeps_v2_presets_and_rejects_junk() {
+        let args: Vec<String> = ["--file", "a.wav", "-p", "fast_2stem"]
+            .map(String::from)
+            .to_vec();
+        let CliAction::Run(reqs) = parse_cli(&args).expect("parse") else {
+            panic!("expected Run");
+        };
+        assert_eq!(reqs[0].stems, StemSet::Two);
+        assert!(parse_cli(&["--bogus".to_string()]).is_err());
+        assert!(matches!(parse_cli(&[]), Ok(CliAction::Gui(v)) if v.is_empty()));
+        let gui: Vec<String> = ["--gui", "a.wav"].map(String::from).to_vec();
+        assert!(matches!(parse_cli(&gui), Ok(CliAction::Gui(v)) if v.len() == 1));
     }
 }

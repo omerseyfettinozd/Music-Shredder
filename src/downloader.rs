@@ -32,11 +32,9 @@ pub fn build_yt_dlp_args(url: &str, output_dir: &Path, ffmpeg_path: Option<&Path
     let mut args = vec![
         "--no-playlist".to_string(),
         "--newline".to_string(),
+        "--no-warnings".to_string(),
         "-f".to_string(),
         "bestaudio/best".to_string(),
-        "-x".to_string(),
-        "--audio-format".to_string(),
-        "wav".to_string(),
         "-o".to_string(),
         template.to_string_lossy().into_owned(),
         "--print".to_string(),
@@ -67,9 +65,7 @@ pub fn download_audio(
 
     let args = build_yt_dlp_args(url, output_dir, ffmpeg_path);
     let mut cmd = Command::new(yt_dlp_bin);
-    cmd.args(&args)
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
+    cmd.args(&args).stdout(Stdio::piped()).stderr(Stdio::null());
     apply_no_window(&mut cmd);
 
     let mut child = cmd
@@ -112,17 +108,18 @@ pub fn download_audio(
         return Ok(p);
     }
 
-    // Fallback: pick newest .wav in output_dir
-    find_newest_wav(output_dir)
-        .ok_or_else(|| "yt-dlp finished but downloaded WAV file was not found.".to_string())
+    // Fallback: pick the newest file in output_dir
+    find_newest_file(output_dir)
+        .ok_or_else(|| "yt-dlp finished but the downloaded file was not found.".to_string())
 }
 
-fn find_newest_wav(dir: &Path) -> Option<PathBuf> {
+fn find_newest_file(dir: &Path) -> Option<PathBuf> {
     let entries = fs::read_dir(dir).ok()?;
     let mut best: Option<(std::time::SystemTime, PathBuf)> = None;
     for entry in entries.flatten() {
         let p = entry.path();
-        if p.extension().is_some_and(|e| e.eq_ignore_ascii_case("wav"))
+        if p.is_file()
+            && !p.extension().is_some_and(|e| e == "part" || e == "ytdl")
             && let Ok(meta) = entry.metadata()
             && let Ok(mtime) = meta.modified()
             && best.as_ref().is_none_or(|(t, _)| mtime > *t)
@@ -169,8 +166,7 @@ mod tests {
             Path::new("/tmp/dl"),
             Some(Path::new("/usr/bin/ffmpeg")),
         );
-        assert!(args.contains(&"--audio-format".to_string()));
-        assert!(args.contains(&"wav".to_string()));
+        assert!(args.contains(&"bestaudio/best".to_string()));
         assert!(args.contains(&"--ffmpeg-location".to_string()));
         assert!(args.contains(&"/usr/bin".to_string()));
         assert_eq!(

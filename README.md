@@ -4,7 +4,7 @@
 
 # Music Shredder
 
-**Cross-platform AI audio stem separator & format converter written in Rust.**  
+**Studio-grade AI stem separator (RoFormer + Demucs) with a native Rust app.**  
 *Windows ve Linux için Rust (`eframe`/`egui`) ile yazılmış, tek tıkla açılan yapay zeka destekli ses ayrıştırıcı ve format dönüştürücü.*
 
 [![Release](https://img.shields.io/github/v/release/omerseyfettinozd/Music-Shredder?style=for-the-badge&color=38E0D2&label=Release)](https://github.com/omerseyfettinozd/Music-Shredder/releases/latest)
@@ -27,60 +27,69 @@ Standalone native executable for **Windows** and **Linux** — no Python GUI run
 | **Linux (x64)** | [`music-shredder-linux-x86_64`](https://github.com/omerseyfettinozd/Music-Shredder/releases/latest/download/music-shredder-linux-x86_64) | `chmod +x music-shredder-linux-x86_64 && ./music-shredder-linux-x86_64` |
 | **Archives** | `.zip` / `.tar.gz` + `SHA256SUMS.txt` | Available on the [Releases page](https://github.com/omerseyfettinozd/Music-Shredder/releases/latest) |
 
-### Runtime Tools Required on System / Sistemde Gereken Araçlar
-Music Shredder orchestrates external audio engines when processing tracks and displays live status badges in the UI:
-- **FFmpeg** (`ffmpeg` on `PATH`) — format conversion & `beat.wav` mixing
-- **Demucs** (`pip install demucs`) — AI stem separation
-- **yt-dlp** (`yt-dlp` on `PATH`, optional) — required only for YouTube/URL downloads
+### Runtime Tools Required / Sistemde Gereken Araçlar
+- **FFmpeg** (`ffmpeg` on `PATH`) — decoding & export
+- **Python 3.10+** — only for the one-click AI engine install (isolated venv, nothing touches your system Python)
+- **yt-dlp** (optional) — YouTube / SoundCloud links
+- **NVIDIA GPU** recommended (CUDA is used automatically; CPU works but is slow)
+
+Click **Install AI engine** in the app (or run `music-shredder --install-engine`). Models (up to ~3.5 GB for all modes) download on first use into the app data folder and are reused.
 
 ---
 
+## What's new in v3 / v3'te neler var
+
+| | v2 | v3 |
+|---|---|---|
+| Vocal model | Demucs htdemucs / htdemucs_ft | **Mel-Band / BS-RoFormer** (UVR community SOTA) |
+| Instruments | Demucs on full mix | Demucs on the RoFormer instrumental (cleaner drums/bass) |
+| Instrumental | `drums+bass+other` remixed via `amix` (−9.5 dB quieter, re-encoded) | `mix − vocals` — sums back to the original exactly |
+| Internal format | 16-bit WAV | 32-bit float end to end, shared anti-clip gain |
+| Export | MP3 VBR ~190k, 16-bit | 24-bit FLAC/WAV, 320 kbps MP3/AAC |
+| Stems | 2 / 4 | 2 / 4 / **6** (guitar, piano) |
+| Workflow | One song at a time | Drag & drop **batch queue**, links |
+| Review | Open folder | **Built-in mixer**: waveforms, solo/mute, per-stem volume, seek |
+
 ## Features / Özellikler
 
-- **Native Rust GUI (`eframe`/`egui`):** Fast, zero-runtime-dependency dark studio UI with native file/folder picker (`rfd`), live status pills, progress bar, cancel button, and live log console.
-- **URL & Local File Support:** Paste a YouTube/audio URL or pick a local audio/video file (`.mp3`, `.wav`, `.flac`, `.m4a`, `.ogg`, `.mp4`, `.mkv`).
-- **3 Separation Presets:**
-  - `fast_2stem` — Fast 2-stem split (`vocals` + `instrumental`)
-  - `standard_4stem` — Balanced 4-stem split (`htdemucs`)
-  - `high_4stem` — High quality (`htdemucs_ft --shifts 2`)
-- **Automatic Beat Mix:** Renames `other.wav` → `instrumental.wav` and mixes `drums + bass + instrumental` into `beat.wav`.
-- **Multi-Format Export:** Convert stems to `mp3`, `wav`, `flac`, `m4a`, or `ogg`.
-- **Dual Mode (GUI + CLI):** Launch without arguments for GUI, or pass `--url` / `--file` / `--check` for automation.
+- **Quality tiers**
+  - `fast` — BS-RoFormer (viperx 1297) + htdemucs
+  - `high` — Mel-Band RoFormer (Kim) + htdemucs_ft *(default)*
+  - `ultra` — Mel-Band + BS-RoFormer vocal ensemble + htdemucs_ft with 2 shifts
+- **Stem sets:** 2 (vocals, instrumental), 4 (+ drums, bass, other), 6 (+ guitar, piano)
+- **Lossless chain:** sources are decoded to 44.1 kHz 32-bit float (soxr resampler), separated in float, then encoded once.
+- **Native app:** Rust + egui, starts instantly; the Python engine runs as a separate process and can be cancelled at any moment.
+- **CLI** for scripts and batch jobs.
 
 ---
 
 ## CLI Usage / Komut Satırı Kullanımı
 
 ```bash
-# Check FFmpeg, yt-dlp, and Demucs availability
-music-shredder --check
+music-shredder --check                       # FFmpeg, yt-dlp, engine + GPU status
+music-shredder --install-engine              # one-time engine setup
 
-# Separate a local file into high-quality MP3 stems
-music-shredder --file song.mp3 --preset high_4stem --format mp3 -o ./MusicOutput
-
-# Download & separate from YouTube
-music-shredder --url "https://www.youtube.com/watch?v=..." --preset fast_2stem --format wav
+# One or many files / links
+music-shredder song.flac other.mp3 -q ultra -s 4 -f flac -o ./Stems
+music-shredder "https://www.youtube.com/watch?v=..." -q high -s 2 -f wav
 ```
+
+Options: `-q fast|high|ultra`, `-s 2|4|6`, `-f flac|wav|mp3|m4a|ogg`, `-o DIR`, `--keep-temp`. The v2 `--preset` flag still works.
 
 ---
 
-## Build & Automated Tests / Derleme ve Otomatik Testler
+## Build & Tests / Derleme ve Testler
 
 ```bash
 git clone https://github.com/omerseyfettinozd/Music-Shredder.git
 cd Music-Shredder
-
 cargo fmt --all -- --check
 cargo clippy --all-targets -- -D warnings
 cargo test
 cargo build --release
 ```
 
-Cross-compile for Windows from Linux:
-
-```bash
-cargo build --release --target x86_64-pc-windows-gnu
-```
+Linux build needs ALSA headers (`libasound2-dev` / `alsa-lib`) for playback.
 
 ---
 
@@ -88,23 +97,24 @@ cargo build --release --target x86_64-pc-windows-gnu
 
 ```text
 Music-Shredder/
-├── Cargo.toml
-├── build.rs                  # Windows .exe icon & metadata embedding
-├── assets/
-│   ├── icon.ico              # Multi-size application icon
-│   └── logo.svg              # Vector logo
+├── engine/worker.py      # Python separation engine (embedded into the binary)
 ├── src/
-│   ├── main.rs               # GUI + CLI entrypoint & windows_subsystem
-│   ├── app.rs                # egui studio UI, file picker, progress & logs
-│   ├── pipeline.rs           # Background worker & cancellation orchestration
-│   ├── downloader.rs         # yt-dlp runner & progress parser
-│   ├── separator.rs          # Demucs runner, tqdm parser & beat mixer
-│   ├── converter.rs          # FFmpeg multi-format stem converter
-│   ├── tools.rs              # Cross-platform binary & environment detection
-│   ├── config.rs             # Persistent JSON user settings
-│   └── icon.rs               # Runtime RGBA window icon generator
-└── .github/workflows/        # Automated CI & cross-platform GitHub Releases
+│   ├── main.rs           # GUI + CLI entrypoint
+│   ├── app.rs            # egui UI: queue, settings, mixer
+│   ├── theme.rs          # design tokens + shared widgets
+│   ├── engine.rs         # venv install, self-check, JSON-lines bridge to worker.py
+│   ├── pipeline.rs       # download → decode → separate → export job
+│   ├── player.rs         # sample-locked multi-stem player (rodio)
+│   ├── waveform.rs       # waveform peaks
+│   ├── converter.rs      # FFmpeg decode / high-quality export
+│   ├── downloader.rs     # yt-dlp runner
+│   ├── tools.rs          # binary discovery, paths
+│   ├── config.rs         # persistent settings
+│   └── icon.rs           # window icon
+└── .github/workflows/    # CI + releases
 ```
+
+Credits: separation runs on [python-audio-separator](https://github.com/nomadkaraoke/python-audio-separator) with models from the UVR community (Kimberley Jensen, viperx, unwa) and [Demucs](https://github.com/facebookresearch/demucs).
 
 ## License
 

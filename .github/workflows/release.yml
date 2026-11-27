@@ -41,7 +41,8 @@ jobs:
             libxrandr-dev \
             libxcursor-dev \
             libxkbcommon-dev \
-            libwayland-dev
+            libwayland-dev \
+            libasound2-dev
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
