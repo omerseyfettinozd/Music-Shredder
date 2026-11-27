@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="96" height="96" viewBox="0 0 96 96" fill="none">
+  <defs>
+    <linearGradient id="msBg" x1="0" y1="0" x2="96" y2="96" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#0F141E"/>
+      <stop offset="100%" stop-color="#1E293B"/>
+    </linearGradient>
+  </defs>
+  <rect x="4" y="4" width="88" height="88" rx="22" fill="url(#msBg)" stroke="#38E0D2" stroke-opacity="0.55" stroke-width="2.5"/>
+  <!-- Audio Waveform Bars -->
+  <rect x="20" y="38" width="7" height="20" rx="3.5" fill="#38E0D2"/>
+  <rect x="32" y="24" width="7" height="48" rx="3.5" fill="#38E0D2"/>
+  <rect x="44" y="18" width="7" height="60" rx="3.5" fill="#0EA5E9"/>
+  <rect x="56" y="30" width="7" height="36" rx="3.5" fill="#FAB248"/>
+  <rect x="68" y="40" width="7" height="16" rx="3.5" fill="#FAB248"/>
+</svg>

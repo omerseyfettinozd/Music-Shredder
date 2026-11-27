@@ -1,8 +1,0 @@
-customtkinter
-yt-dlp
-demucs
-torch==2.5.1
-torchaudio==2.5.1
-pydub
-ffmpeg-python
-soundfile

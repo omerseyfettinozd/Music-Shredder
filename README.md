@@ -1,59 +1,106 @@
+<div align="center">
+
+<img src="assets/logo.svg" alt="Music Shredder Logo" width="88" height="88" />
+
 # Music Shredder
 
-**[English Below]**
+**Cross-platform AI audio stem separator & converter powered by Demucs, yt-dlp, and FFmpeg.**  
+*Windows ve Linux için Demucs, yt-dlp ve FFmpeg tabanlı ses ayrıştırıcı (vokal, davul, bas, enstrümantal, beat) ve format dönüştürücü.*
 
-## 🇹🇷 Türkçe
+[![Release](https://img.shields.io/github/v/release/omerseyfettinozd/Music-Shredder?style=for-the-badge&color=38E0D2&label=Release)](https://github.com/omerseyfettinozd/Music-Shredder/releases/latest)
+[![CI](https://img.shields.io/github/actions/workflow/status/omerseyfettinozd/Music-Shredder/ci.yml?style=for-the-badge&label=CI)](https://github.com/omerseyfettinozd/Music-Shredder/actions/workflows/ci.yml)
+[![Platform](https://img.shields.io/badge/Platform-Windows%20%7C%20Linux-FAB248?style=for-the-badge)](#installation--kurulum)
+[![Tests](https://img.shields.io/badge/Tests-pytest%20%2B%20ruff-0EA5E9?style=for-the-badge)](#automated-tests--otomatik-testler)
+[![License](https://img.shields.io/badge/License-MIT-9CA3AF?style=for-the-badge)](#license)
 
-**Music Shredder**, YouTube videolarından veya yerel ses dosyalarından müzik bileşenlerini (vokal, davul, bas, diğer) ayırmanızı sağlayan güçlü ve kullanıcı dostu bir araçtır.
-
-### Özellikler
-- **YouTube İndirici:** YouTube bağlantılarını doğrudan işleyebilirsiniz.
-- **Yapay Zeka Destekli Ayrıştırma:** En son Demucs modellerini kullanarak yüksek kaliteli ses ayrıştırma sağlar.
-- **Hibrit Çalışma Yapısı:** 
-  - Arayüz (GUI) sisteminizdeki Python ile hızlıca çalışır.
-  - Yapay zeka motoru (AI Engine) taşınabilir bir Python ortamında çalışarak sisteminizi yormaz ve karmaşık kurulumlar gerektirmez.
-- **Format Dönüştürücü:** Çıktıları MP3, FLAC, WAV gibi popüler formatlara dönüştürebilirsiniz.
-- **Kullanıcı Dostu Arayüz:** Modern ve karanlık mod destekli arayüz.
-
-### Kurulum ve Kullanım
-
-1.  **Gereksinimler:** Bilgisayarınızda Python 3.10 veya daha yeni bir sürümün yüklü olduğundan emin olun (Kurulum sırasında "Add to PATH" seçeneğini işaretlemeyi unutmayın).
-2.  **İlk Kurulum:** 
-    - `setup.bat` dosyasına çift tıklayarak gerekli kütüphanelerin ve yapay zeka motorunun kurulmasını sağlayın.
-3.  **Çalıştırma:**
-    - `run.bat` dosyasına çift tıklayarak programı başlatın.
-
-### Nasıl Kullanılır?
-1.  Bir YouTube linki yapıştırın.
-2.  Çıktı klasörünü seçin.
-3.  İstediğiniz ses formatını seçin (mp3, wav vb.).
-4.  "Separate Audio" butonuna basın ve arkanıza yaslanın!
+</div>
 
 ---
 
-## 🇬🇧 English
+## Features / Özellikler
 
-**Music Shredder** is a powerful and user-friendly tool designed to separate music components (vocals, drums, bass, other) from YouTube videos or local audio files.
+- **YouTube / URL & Local File Input:** Paste a link or pick any local audio/video file (`.mp3`, `.wav`, `.flac`, `.m4a`, `.ogg`, `.mp4`, `.mkv`).
+- **3 Separation Presets / 3 Ayrıştırma Modu:**
+  - `fast_2stem` — Fast 2-stem split (`vocals` + `instrumental`)
+  - `standard_4stem` — Balanced 4-stem split (`htdemucs`)
+  - `high_4stem` — High quality (`htdemucs_ft --shifts 2`)
+- **Automatic Beat Mix:** Renames `other` → `instrumental` and mixes `drums + bass + instrumental` into `beat` via FFmpeg.
+- **Multi-Format Export:** Convert stems to `mp3`, `wav`, `flac`, `m4a`, or `ogg`.
+- **Thread-Safe Studio GUI & Full CLI:** Live progress bar, cancel button, persistent config, and scriptable CLI mode.
 
-### Features
-- **YouTube Downloader:** Process YouTube links directly.
-- **AI-Powered Separation:** Utilizes state-of-the-art Demucs models for high-quality stem separation.
-- **Hybrid Architecture:**
-  - The GUI runs swiftly on your system Python.
-  - The AI Engine operates in a portable Python environment, avoiding complex dependency conflicts on your main system.
-- **Format Converter:** Convert outputs to popular formats like MP3, FLAC, WAV.
-- **User-Friendly GUI:** Modern interface with dark mode support.
+---
 
-### Installation & Usage
+## Installation / Kurulum
 
-1.  **Requirements:** Ensure you have Python 3.10 or newer installed (Remember to check "Add to PATH" during installation).
-2.  **First-Time Setup:**
-    - Double-click `setup.bat` to install necessary libraries and set up the portable AI engine.
-3.  **Running the App:**
-    - Double-click `run.bat` to launch the application.
+### Prerequisites
+- **Python 3.10+**
+- **FFmpeg** installed and on `PATH` (Linux: `sudo pacman -S ffmpeg` / `sudo apt install ffmpeg`; Windows: `winget install Gyan.FFmpeg`)
 
-### How to Use
-1.  Paste a YouTube link.
-2.  Select an output directory.
-3.  Choose your desired audio format (mp3, wav, etc.).
-4.  Click "Separate Audio" and enjoy!
+```bash
+git clone https://github.com/omerseyfettinozd/Music-Shredder.git
+cd Music-Shredder
+python -m venv .venv
+
+# Linux / macOS:
+source .venv/bin/activate
+# Windows PowerShell:
+# .venv\Scripts\Activate.ps1
+
+pip install -e ".[ai]"
+```
+
+---
+
+## Usage / Kullanım
+
+### GUI Mode
+```bash
+music-shredder
+```
+
+### CLI Mode
+```bash
+# Check environment (FFmpeg, yt-dlp, Demucs)
+music-shredder --check
+
+# Separate a local file into high-quality MP3 stems
+music-shredder --file song.mp3 --preset high_4stem --format mp3 -o ./MusicOutput
+
+# Download & separate from YouTube
+music-shredder --url "https://www.youtube.com/watch?v=..." --preset fast_2stem --format wav
+```
+
+---
+
+## Automated Tests / Otomatik Testler
+
+```bash
+pip install -e ".[dev]"
+ruff check .
+ruff format --check .
+pytest -v
+```
+
+---
+
+## Project Structure / Proje Yapısı
+
+```text
+Music-Shredder/
+├── pyproject.toml
+├── src/music_shredder/
+│   ├── cli.py          # CLI & GUI entrypoint
+│   ├── gui.py          # Thread-safe CustomTkinter studio UI
+│   ├── pipeline.py     # End-to-end download/load -> separate -> convert
+│   ├── downloader.py   # yt-dlp audio extraction with cancel support
+│   ├── separator.py    # Demucs runner, progress parser & beat mixer
+│   ├── converter.py    # FFmpeg multi-format stem converter
+│   ├── tools.py        # Cross-platform binary & environment detection
+│   └── config.py       # Persistent JSON user configuration
+├── tests/              # Automated pytest suite (CLI, config, pipeline, tools, audio modules)
+└── .github/workflows/  # Cross-platform CI (Linux + Windows) & Release automation
+```
+
+## License
+
+MIT
