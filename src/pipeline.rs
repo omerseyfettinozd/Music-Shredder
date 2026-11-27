@@ -23,8 +23,9 @@ pub struct ShredRequest {
 pub enum PipelineEvent {
     Progress(f32, String),
     Log(String),
-    Done(PathBuf, usize),
+    Done(PathBuf, Vec<PathBuf>),
     Error(String),
+    SetupComplete(Result<PathBuf, String>),
 }
 
 pub fn run_pipeline(

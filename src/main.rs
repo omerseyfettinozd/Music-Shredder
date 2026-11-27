@@ -167,7 +167,9 @@ fn main() {
                 match ev {
                     PipelineEvent::Progress(pct, msg) => println!("[{pct:5.1}%] {msg}"),
                     PipelineEvent::Log(msg) => println!("{msg}"),
-                    PipelineEvent::Done(_, _) | PipelineEvent::Error(_) => {}
+                    PipelineEvent::Done(_, _)
+                    | PipelineEvent::Error(_)
+                    | PipelineEvent::SetupComplete(_) => {}
                 }
             }
             match handle.join() {
@@ -184,8 +186,8 @@ fn main() {
             let options = eframe::NativeOptions {
                 viewport: ViewportBuilder::default()
                     .with_title("Music Shredder")
-                    .with_inner_size(Vec2::new(720.0, 540.0))
-                    .with_min_inner_size(Vec2::new(640.0, 480.0))
+                    .with_inner_size(Vec2::new(780.0, 630.0))
+                    .with_min_inner_size(Vec2::new(700.0, 560.0))
                     .with_icon(Arc::new(icon::generate_window_icon())),
                 ..Default::default()
             };

@@ -78,8 +78,24 @@ pub fn find_binary(name: &str) -> Option<PathBuf> {
     find_binary_in(name, &default_search_dirs())
 }
 
+pub fn app_venv_dir() -> Option<PathBuf> {
+    let proj = directories::ProjectDirs::from("com", "omerseyfettinozd", "music-shredder")?;
+    Some(proj.data_local_dir().join("venv"))
+}
+
+pub fn venv_python_path(venv_dir: &Path) -> PathBuf {
+    if cfg!(windows) {
+        venv_dir.join("Scripts").join("python.exe")
+    } else {
+        venv_dir.join("bin").join("python3")
+    }
+}
+
 pub fn find_demucs_python() -> Option<PathBuf> {
     let mut candidates = Vec::new();
+    if let Some(venv) = app_venv_dir() {
+        candidates.push(venv_python_path(&venv));
+    }
     if let Ok(cwd) = env::current_dir() {
         if cfg!(windows) {
             candidates.push(cwd.join(".venv").join("Scripts").join("python.exe"));
@@ -122,6 +138,55 @@ pub fn check_environment() -> EnvironmentStatus {
         yt_dlp: find_binary("yt-dlp"),
         demucs_python: find_demucs_python(),
     }
+}
+
+pub fn install_demucs_venv(mut on_log: impl FnMut(&str)) -> Result<PathBuf, String> {
+    let venv_dir = app_venv_dir().ok_or("Could not resolve local data directory.")?;
+    let base_python = find_binary("python3")
+        .or_else(|| find_binary("python"))
+        .ok_or("Python 3 was not found on PATH. Install Python 3.10+ first.")?;
+
+    if let Some(parent) = venv_dir.parent() {
+        std::fs::create_dir_all(parent)
+            .map_err(|e| format!("Failed creating data directory: {e}"))?;
+    }
+
+    let venv_py = venv_python_path(&venv_dir);
+    if !venv_py.is_file() {
+        on_log(&format!(
+            "Creating isolated Python environment at {}...",
+            venv_dir.display()
+        ));
+        let mut cmd = Command::new(&base_python);
+        cmd.args(["-m", "venv", &venv_dir.to_string_lossy()]);
+        apply_no_window(&mut cmd);
+        let out = cmd
+            .output()
+            .map_err(|e| format!("Failed creating venv: {e}"))?;
+        if !out.status.success() {
+            return Err(format!(
+                "venv creation failed: {}",
+                String::from_utf8_lossy(&out.stderr)
+            ));
+        }
+    }
+
+    on_log("Installing Demucs AI engine (this may take a few minutes)...");
+    let mut pip_cmd = Command::new(&venv_py);
+    pip_cmd.args(["-m", "pip", "install", "--upgrade", "pip", "demucs"]);
+    apply_no_window(&mut pip_cmd);
+    let out = pip_cmd
+        .output()
+        .map_err(|e| format!("Failed running pip: {e}"))?;
+    if !out.status.success() {
+        return Err(format!(
+            "Demucs install failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        ));
+    }
+
+    on_log("Demucs AI engine installed successfully!");
+    Ok(venv_py)
 }
 
 pub fn apply_no_window(cmd: &mut Command) {

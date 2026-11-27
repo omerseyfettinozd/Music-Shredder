@@ -53,6 +53,7 @@ pub enum SeparationPreset {
 }
 
 impl SeparationPreset {
+    #[allow(dead_code)]
     pub const ALL: [SeparationPreset; 3] = [
         SeparationPreset::Fast2Stem,
         SeparationPreset::Standard4Stem,
