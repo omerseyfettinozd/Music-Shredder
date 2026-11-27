@@ -173,7 +173,7 @@ pub fn install_demucs_venv(mut on_log: impl FnMut(&str)) -> Result<PathBuf, Stri
 
     on_log("Installing Demucs AI engine (this may take a few minutes)...");
     let mut pip_cmd = Command::new(&venv_py);
-    pip_cmd.args(["-m", "pip", "install", "--upgrade", "pip", "demucs"]);
+    pip_cmd.args(["-m", "pip", "install", "--upgrade", "pip", "demucs", "numpy"]);
     apply_no_window(&mut pip_cmd);
     let out = pip_cmd
         .output()
